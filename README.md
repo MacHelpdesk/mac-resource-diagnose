@@ -159,6 +159,7 @@ running_third_party_services=9
 bash tests/test_probe.sh
 bash tests/test_kb.sh
 bash tests/test_skills.sh
+bash tests/test_privacy.sh
 bash scripts/check-privacy.sh
 ```
 
