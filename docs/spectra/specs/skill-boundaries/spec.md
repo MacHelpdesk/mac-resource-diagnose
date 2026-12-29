@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The plugin's skills are split by resource and by action. This capability fixes which skills exist, which of them may propose a command that changes the state of the Mac, and what the two entry points hand over, so that a skill named `*-diagnose` can be trusted to change nothing.
+The plugin's skills are split by resource and by action, and one looks up particular programs instead of a resource. This capability fixes which skills exist, which of them may propose a command that changes the state of the Mac, and what the two entry points hand over, so that a skill named `*-diagnose` can be trusted to change nothing.
 
 ## Requirements
 
