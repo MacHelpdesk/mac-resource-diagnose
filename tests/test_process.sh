@@ -89,6 +89,16 @@ add 455 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/one "node x"; files 455 $H 2
 add 456 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/two "node x"; files 456 $H 2h
 add 457 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/example-project /opt/example/bin/example-project; files 457 $H 2h
 add 458 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/example-local /opt/example/bin/example-local; files 458 $H 2h
+STAT=T add 460 100 "$OLD" 0:01.00 0:01.00 $SERVER "$SERVER i"; files 460 $H 2h
+STAT=T add 461 100 "$OLD" 0:01.00 0:01.00 $SERVER "$SERVER i"; files 461 $H 2h
+# hook programs in folders with odd names, twice each; the first txt entry is the program
+n=462
+for d in 'My - Tools' sk-tools 'auth=x' 'My -Tools'; do
+  for i in 1 2; do
+    add $n 100 "$OLD" 0:01.00 0:01.00 "/opt/$d/bin/example-local" "/opt/$d/bin/example-local"
+    files $n $H 2h "ftxt\ntREG\nn/opt/$d/bin/example-local\n"; n=$((n+1))
+  done
+done
 add 459 1 "$OLD" 0:01.00 0:01.00 "/opt/bin/tool token=a/hunter2 --password a/hunter2" "/opt/bin/tool token=a/hunter2 --password a/hunter2"
 left 403; add 404 403 "$OLD" 0:01.00 0:01.00 $JOB "$JOB part"; files 404 $H fresh
 left 405; add 406 405 "$OLD" 0:01.00 0:01.00 $JOB "$JOB part"; files 406 $H unix
@@ -175,6 +185,12 @@ hidden 'cookie=1; while sleep 60; do ./check; done' 'cookie=*** while sleep 60; 
 hidden 'tool --auth-type basic --out result.csv' 'tool --auth-type *** --out result.csv'
 hidden 'python hf_train.py --tokenizer bert --author Che' 'python hf_train.py --tokenizer bert --author Che'
 hidden 'npx https://registry.npmjs.org/@scope/pkg' 'npx https://registry.npmjs.org/@scope/pkg'
+hidden 'pip install git+https://hunter2@example.com/org/repo@v1' 'pip install git+https://***@example.com/org/repo@v1'
+hidden 'psql postgres://me:p/w@db.example.com/x' 'psql postgres://***@db.example.com/x'
+hidden 'curl -u 1000:1234 --proxy-user 12:34 u' 'curl -u *** --proxy-user *** u'
+hidden 'tool AIzaSy-abcdefgh_ij eyJab_cdefgh.x' 'tool *** ***'
+hidden 'curl --header Cookie=a=1; sid=hunter2 https://example.com' 'curl --header Cookie=*** https://example.com'
+hidden 'curl -s -b sid=hunter2 u' 'curl -s -b *** u'
 hidden 'docker run -u 1000:1000 image' 'docker run -u 1000:1000 image'
 tail300="$(printf 'x%.0s' $(seq 1 290))"
 hidden "tool $tail300 --token abcdefghijkl" "$(printf '%s' "tool $tail300 --token ***" | cut -c1-300)…"
@@ -310,6 +326,7 @@ eq "process 421: session_name" "token=***" "$(value 421 session_name)"
 eq "process 423: titles" "worker --password *** 424 main --password ***" "$(value 423 name) $(value 423 parent)"
 eq "process 447: halted" "stopped stuck no" "$(value 447 halted) $(value 448 halted) $(value 260 halted)"
 eq "process 449: a little CPU" "0.4" "$(value 449 cpu_pct)"
+eq "process 464: the name of a program in an odd folder" "example-local" "$(value 464 name)"
 eq "process 459: a title that begins with a path" "tool token=*** --password ***" "$(value 459 name)"
 eq "process: keys and their order" "pid found name kind own started age_s parent group_leader folder command session session_folder session_name session_status halted below below_list below_changed cpu_pct output output_age_s connection same_command hook_name launchd verdict reason" \
   "$(out pid-order | tail -28 | sed 's/=.*//' | xargs)"
@@ -403,6 +420,8 @@ verdict 449 cannot-tell working-without-session
 verdict 450 cannot-tell stopped-or-stuck
 verdict 452 cannot-tell parent-still-running
 verdict 453 in-use using-cpu
+verdict 460 cannot-tell stopped-or-stuck
+for n in 462 464 466 468; do verdict $n in-use waiting-hook; done
 verdict 455 cannot-tell idle-in-running-session
 verdict 457 in-use waiting-hook
 verdict 458 in-use waiting-hook

@@ -31,7 +31,7 @@ var OLD_S = 600;        // how long a program or its output must be quiet or run
 var TWIN_S = 60;        // two copies started this close together were started as one act
 var BUSY_PCT = 1;       // of one core, with everything below it
 var COMMAND_CHARS = 300;
-var LOOKED_AT = 4000;   // how much of a command is searched for credentials before that
+var LOOKED_AT = 4000;   // how much of a text is searched for credentials and can be printed
 var RELATED_MAX = 200;   // how many processes have their files read; the rest are not known
 var BELOW_SHOWN = 5;
 var INTERPRETER = /^(sh|bash|zsh|dash|ksh|fish|env|exec|nohup|cd|run|python[0-9.]*|node|ruby|perl|osascript|uv|uvx|npx|bun|deno)$/i;
@@ -366,8 +366,12 @@ var SHORT = '(?:pass|pwd|pw)[0-9]{0,3}';
 var IS = '\\]?(?:\\\\?["\'])?\\s*(?::=|=>|==?|:)\\s*';
 var RULES = [
   [/-----BEGIN.*?(?:-----END[^-]*-----|$)/g, '***'],
-  // User information has a colon, or stands before any slash.
-  [/(:\/\/)([^\s"']+)@/g, function (all, start, user) { return /:|^[^\/]*$/.test(user) ? start + '***@' : all; }],
+  // User information stands before the first slash. A password can have a slash in it: then
+  // everything between the colon and the last @ goes, a port and a path like it included.
+  [/(:\/\/)[^\s"'\/?#]*@/g, '$1***@'],
+  [/(:\/\/)[^\s"'\/@]*:[^\s"']*@/g, '$1***@'],
+  // Several cookies after an equals sign.
+  [new RegExp('(cookie["\']?\\s*=\\s*)(?=[^\\s;]*;\\s*[A-Za-z0-9_.-]+=)(?:=\\\\?"[^"]*"|=\'[^\']*\'|(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
   // A header value goes on to the next option, address or quote; a quote after = is part of it.
   [new RegExp('((?:authorization|cookie)["\']?\\s*:\\s*)(?:=\\\\?"[^"]*"|=\'[^\']*\'|(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
   [new RegExp('(' + LONG + IS + ')' + SCHEME + VALUE, 'gi'), '$1***'],
@@ -376,26 +380,30 @@ var RULES = [
   [new RegExp('((?:^|[\\s"\'])--?(?:' + LONG + '|(?:[A-Za-z0-9_.-]{0,63}[_.-])?' + SHORT + ')\\s+)(?!--[a-z][a-z-]*(?:[\\s=]|$))' + SCHEME + VALUE, 'gi'), '$1***'],
   [new RegExp('(\\bBearer\\s+)' + VALUE, 'gi'), '$1***'],
   [new RegExp('((?:^|\\s)(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\\s+|=)?)(' + VALUE + ')', 'g'),
-    function (all, option, value) { return value.indexOf(':') >= 0 && !/^\d*:\d*$/.test(value) ? option + '***' : all; }],
-  [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\b.*?\\slogin)\\b.*?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
+    function (all, option, value, at, text) { // docker run -u 1000:1000 names a user, not a password
+      var ids = /^\d*:\d*$/.test(value) && /(-u|--user)[\s=]*$/.test(option) && /\b(docker|podman|nerdctl|container)\b/.test(text);
+      return value.indexOf(':') >= 0 && !ids ? option + '***' : all;
+    }],
+  [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\b.{0,200}?\\slogin)\\b.{0,200}?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
   [new RegExp('(\\b(?:mysql|mariadb)\\w*\\b.*?\\s-p)(?=\\S)' + VALUE, 'g'), '$1***'],
+  [new RegExp('(\\bcurl\\b.{0,400}?\\s-b\\s*)' + VALUE, 'g'), '$1***'],
   [new RegExp('(\\bredis-cli\\b.*?\\s-a\\s*)' + VALUE, 'g'), '$1***'],
-  [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[abeprs]-|(?:npm_|hf_|AKIA|ASIA|AIza|eyJ)(?=[A-Za-z0-9]{8}))[^\s"'\\]*/g, '$1***']
+  [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[abeprs]-|(?:npm_|hf_|AKIA|ASIA)(?=[A-Za-z0-9]{8})|(?:AIza|eyJ)(?=[A-Za-z0-9_-]{8}))[^\s"'\\]*/g, '$1***']
 ];
 function hide(text) {
   return RULES.reduce(function (t, rule) { return t.replace(rule[0], rule[1]); }, text);
 }
 
-function shown(text, home) { return printable(tilde(hide(text), home)); }
+function shown(text, home) { return printable(tilde(hide(text.slice(0, LOOKED_AT)), home)); }
 
 // The name to print for a program: the last part of its path. A program can give itself
 // another name, with its arguments in it: those are hidden like a command before the folders
 // are dropped, and only from the part before the first option.
 function programName(path) {
   if (!path) { return null; }
-  var clean = hide(path);
+  var clean = hide(path.slice(0, LOOKED_AT));
   if (clean[0] !== '/') { return clean; }
-  var option = clean.search(/\s-/), end = option < 0 ? clean.length : option;
+  var option = clean.search(/\s--?[A-Za-z]/), end = option < 0 ? clean.length : option;
   return base(clean.slice(0, end)) + clean.slice(end);
 }
 
@@ -490,10 +498,10 @@ function twinsOf(p, processes, later) { // same parent, same command, still ther
 function factsOf(pid, world) {
   var p = world.processes[pid], open = world.files[pid] || {};
   // ps prints the name a program gives itself, which need not be its path.
-  var path = (open.program && open.program.name) || world.paths[pid];
-  var session = sessionOf(pid, world), name = programName(path) || UNKNOWN;
+  var file = (open.program && open.program.name) || null, path = file || world.paths[pid];
+  var session = sessionOf(pid, world), name = (file ? base(file) : programName(path)) || UNKNOWN;
   var output = open.out || {}, below = descendants(world.children, pid);
-  var hook = !!world.hooks.names[scriptName(name, p.args)];
+  var hook = !!world.hooks.names[scriptName(path ? base(path) : '', p.args)];
   function folder(q) { var o = world.files[q]; return (o && o.cwd && o.cwd.name) || null; }
   return {
     pid: pid, name: name, args: p.args,
@@ -534,7 +542,7 @@ function verdictOf(f) {
     if (f.work.changed) { return ['in-use', 'below-changed']; }
     if (wrote) { return ['in-use', 'output-changed']; }
     if (f.fromSession && f.hook) { return ['in-use', 'waiting-hook']; }
-    if (f.fromSession && twin && f.hook === false && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
+    if (f.fromSession && twin && f.halt === 'no' && f.hook === false && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
   }
   // From here on every line is a reason not to call it unused, until none is left.
   if (!f.own) { return ['cannot-tell', 'not-yours']; }

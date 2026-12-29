@@ -111,7 +111,7 @@ Process 260 names a session that has no record. Each row changes one thing about
 `verdict` SHALL be the first of these that holds:
 
 1. `in-use`: `session` is `running` and one of these holds, in this order: `cpu_pct` is at least 1 (`using-cpu`), `below_changed` is `yes` (`below-changed`), `output_age_s` is below 600 (`output-changed`), or the parent is the process of a running session and `hook_name` is `yes` (`waiting-hook`).
-2. `duplicate` (`same-command-twice`): the parent is the process of a running session; another process with this parent has the same program file, the same command and the same folder, is in both readings and started within 60 seconds of this one; both started at least 600 seconds ago; the command is not one that the Bash tool runs; and `hook_name` is `no`.
+2. `duplicate` (`same-command-twice`): the parent is the process of a running session; another process with this parent has the same program file, the same command and the same folder, is in both readings and started within 60 seconds of this one; both started at least 600 seconds ago; the command is not one that the Bash tool runs; `halted` is `no`; and `hook_name` is `no`.
 3. `cannot-tell`, when one of these holds, in this order:
    - `not-yours`: the process does not belong to the current user.
    - `stays-by-design`: it is part of an app, is run by launchd, or leads a terminal session of its own and has no parent.
@@ -152,6 +152,7 @@ The words in parentheses and those before the colons are the closed list for `re
 | 409: idle, a process below it ended between the readings, session running | in-use | below-changed |
 | 450: as 250, but it is stopped | cannot-tell | stopped-or-stuck |
 | 453, 454: as 210, but both use the processor | in-use | using-cpu |
+| 460, 461: as 210, but both are stopped | cannot-tell | stopped-or-stuck |
 | 455, 456: as 210, but two programs that give themselves the same title | cannot-tell | idle-in-running-session |
 | 250: idle, output changed 2 hours ago, session running | cannot-tell | idle-in-running-session |
 | 251: as 250, but it leads a terminal session of its own and its parent is gone | cannot-tell | stays-by-design |
@@ -195,10 +196,10 @@ The words in parentheses and those before the colons are the closed list for `re
 
 Before `process` and `find` print a command, a program title, a folder, an output path or the name or folder of a session, they SHALL replace these with `***`:
 
-- The value after a name that contains `token`, `secret`, `passw`, `passphrase`, `passcode`, `api-key`, `access-key`, `private-key` (each also with `_` or without the hyphen), `credential`, `auth` or `cookie`, or whose last part is `pass`, `pwd` or `pw`, in the forms `name=value`, `name: value` (also with `:=`, `==`, `=>` and with a bracket after the name) and `--name value`. A last part can also follow a small letter as `Pass` or `Pwd`. The words `author` and `tokenizer` do not count. The value is what a shell takes as one word, quoted and escaped pieces included. In a header, after `Authorization:` and `Cookie:`, it goes on to the next option, address or quote, except a quote that follows `=`.
+- The value after a name that contains `token`, `secret`, `passw`, `passphrase`, `passcode`, `api-key`, `access-key`, `private-key` (each also with `_` or without the hyphen), `credential`, `auth` or `cookie`, or whose last part is `pass`, `pwd` or `pw`, in the forms `name=value`, `name: value` (also with `:=`, `==`, `=>` and with a bracket after the name) and `--name value`. A last part can also follow a small letter as `Pass` or `Pwd`. The words `author` and `tokenizer` do not count. The value is what a shell takes as one word, quoted and escaped pieces included. In a header, after `Authorization:` and `Cookie:`, and after `Cookie=` when several cookies follow, it goes on to the next option, address or quote, except a quote that follows `=`.
 - A private key in the PEM form.
-- The word after `Bearer`, and the user information in a URL.
-- The value of `-u`, `-U`, `--user` or `--proxy-user` when it contains a colon and is not two numbers, that of `-p` for `sshpass`, `docker login`, `podman login`, `mysql` and `mariadb`, and that of `-a` for `redis-cli`.
+- The word after `Bearer`, and the user information in a URL: what stands between `://` and an `@` before the first slash, or, with a colon in it, before the last `@`.
+- The value of `-u`, `-U`, `--user` or `--proxy-user` when it contains a colon (two numbers after `-u` or `--user` of a container program are user ids and stay), that of `-b` for `curl`, that of `-p` for `sshpass`, `docker login`, `podman login`, `mysql` and `mariadb`, and that of `-a` for `redis-cli`.
 - A word that starts with `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-` or `xoxs-`, or with `npm_`, `hf_`, `AKIA`, `ASIA`, `AIza` or `eyJ` and at least eight more letters or digits.
 
 They SHALL do this before a command is cut to 300 characters. For a command that the Bash tool runs, `command` SHALL be `Bash tool: ` and the command itself, without the lines that set up its shell. They SHALL write the home folder as `~`, and `?` for a control character and for a character that is not visible.
