@@ -366,10 +366,10 @@ var SHORT = '(?:pass|pwd|pw)[0-9]{0,3}';
 var IS = '\\]?(?:\\\\?["\'])?\\s*(?::=|=>|==?|:)\\s*';
 var RULES = [
   [/-----BEGIN.*?(?:-----END[^-]*-----|$)/g, '***'],
-  // User information stands before the first slash. A password can have a slash in it: then
-  // everything between the colon and the last @ goes, a port and a path like it included.
+  // A password can have a slash or an @ in it: with a colon before the first slash everything
+  // up to the last @ goes, a port and a path included. Then user information without a colon.
+  [/(:\/\/)[^\s"'\/]*:[^\s"']*@/g, '$1***@'],
   [/(:\/\/)[^\s"'\/?#]*@/g, '$1***@'],
-  [/(:\/\/)[^\s"'\/@]*:[^\s"']*@/g, '$1***@'],
   // Several cookies after an equals sign.
   [new RegExp('(cookie["\']?\\s*=\\s*)(?=[^\\s;]*;\\s*[A-Za-z0-9_.-]+=)(?:=\\\\?"[^"]*"|=\'[^\']*\'|(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
   // A header value goes on to the next option, address or quote; a quote after = is part of it.
@@ -386,7 +386,7 @@ var RULES = [
     }],
   [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\b.{0,200}?\\slogin)\\b.{0,200}?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
   [new RegExp('(\\b(?:mysql|mariadb)\\w*\\b.*?\\s-p)(?=\\S)' + VALUE, 'g'), '$1***'],
-  [new RegExp('(\\bcurl\\b.{0,400}?\\s-b\\s*)' + VALUE, 'g'), '$1***'],
+  [new RegExp('(\\bcurl\\b.{0,400}?\\s-[A-Za-z]*b\\s*)' + VALUE + '(?:\\s+[A-Za-z0-9_.-]+=' + VALUE + ')*', 'g'), '$1***'],
   [new RegExp('(\\bredis-cli\\b.*?\\s-a\\s*)' + VALUE, 'g'), '$1***'],
   [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[abeprs]-|(?:npm_|hf_|AKIA|ASIA)(?=[A-Za-z0-9]{8})|(?:AIza|eyJ)(?=[A-Za-z0-9_-]{8}))[^\s"'\\]*/g, '$1***']
 ];

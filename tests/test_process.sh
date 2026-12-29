@@ -191,6 +191,8 @@ hidden 'curl -u 1000:1234 --proxy-user 12:34 u' 'curl -u *** --proxy-user *** u'
 hidden 'tool AIzaSy-abcdefgh_ij eyJab_cdefgh.x' 'tool *** ***'
 hidden 'curl --header Cookie=a=1; sid=hunter2 https://example.com' 'curl --header Cookie=*** https://example.com'
 hidden 'curl -s -b sid=hunter2 u' 'curl -s -b *** u'
+hidden 'curl -sb a=1; sid=hunter2; c=3 https://example.com' 'curl -sb *** https://example.com'
+hidden 'tool ftp://me:p@ss/w0rd@host/x ftp://me@corp.example:p/w@host' 'tool ftp://***@host/x ftp://***@host'
 hidden 'docker run -u 1000:1000 image' 'docker run -u 1000:1000 image'
 tail300="$(printf 'x%.0s' $(seq 1 290))"
 hidden "tool $tail300 --token abcdefghijkl" "$(printf '%s' "tool $tail300 --token ***" | cut -c1-300)…"
