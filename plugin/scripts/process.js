@@ -364,6 +364,7 @@ var SCHEME = '(?:(?:Bearer|Basic|Token|Digest|ApiKey|Negotiate|OAuth)\\s+(?!-))?
 var LONG = '[A-Za-z0-9_.-]{0,64}(?:token(?!iz)|secret|passw|passphrase|passcode|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth(?!or(?!iz))|cookie)[A-Za-z0-9_.-]{0,64}';
 var SHORT = '(?:pass|pwd|pw)[0-9]{0,3}';
 var IS = '\\]?(?:\\\\?["\'])?\\s*(?::=|=>|==?|:)\\s*';
+var COOKIES = new RegExp('(\\s-[aBfgGiIjJklLMnNOpqRsSvVZ0-9#]*b\\s*)' + VALUE + '(?:\\s+[A-Za-z0-9_.-]+=' + VALUE + ')*', 'g');
 var RULES = [
   [/-----BEGIN.*?(?:-----END[^-]*-----|$)/g, '***'],
   // A password can have a slash or an @ in it: with a colon before the first slash everything
@@ -386,7 +387,8 @@ var RULES = [
     }],
   [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\b.{0,200}?\\slogin)\\b.{0,200}?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
   [new RegExp('(\\b(?:mysql|mariadb)\\w*\\b.*?\\s-p)(?=\\S)' + VALUE, 'g'), '$1***'],
-  [new RegExp('(\\bcurl\\b.{0,400}?\\s-[A-Za-z]*b\\s*)' + VALUE + '(?:\\s+[A-Za-z0-9_.-]+=' + VALUE + ')*', 'g'), '$1***'],
+  // Every -b after curl; before the b only options that take no value, so -ojob is not one.
+  [/\bcurl\b.*/, function (rest) { return rest.replace(COOKIES, '$1***'); }],
   [new RegExp('(\\bredis-cli\\b.*?\\s-a\\s*)' + VALUE, 'g'), '$1***'],
   [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[abeprs]-|(?:npm_|hf_|AKIA|ASIA)(?=[A-Za-z0-9]{8})|(?:AIza|eyJ)(?=[A-Za-z0-9_-]{8}))[^\s"'\\]*/g, '$1***']
 ];
