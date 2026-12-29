@@ -150,26 +150,34 @@ function unescapeName(text) {
   try { return decodeURIComponent(escape(bytes)); } catch (e) { return text; }
 }
 
-// pid → { cwd, out, program: {type, name}, network }. The first txt entry is the program
-// itself; the later ones are what it loaded. network: an internet socket, or a socket with a
-// name in the file system, so that another program can be using this one.
+// pid → { cwd, out, program: {type, name}, written, connected }. The first txt entry is the
+// program itself; the later ones are what it loaded. written: the regular files that are
+// open for writing. connected: something another program can reach it through or that it
+// waits on: an internet socket, a pipe, or a socket in this Mac that still has another end.
+// lsof prints ->(none) for one whose other end is gone.
 function readFiles(path) {
-  var found = {}, p = null, slot = null, type = '';
+  var found = {}, p = null, slot = null, type = '', access = '', fd = '';
   lines(path).forEach(function (line) {
     var key = line[0], value = line.slice(1);
-    if (key === 'p') { p = found[value] = { network: false }; slot = null; return; }
+    if (key === 'p') { p = found[value] = { connected: false, written: [] }; slot = null; return; }
     if (p === null) { return; }
     if (key === 'f') {
+      fd = value; access = ''; type = '';
       slot = { cwd: 'cwd', '1': 'out', txt: 'program' }[value] || null;
       if (slot && p[slot]) { slot = null; }
       if (slot) { p[slot] = {}; }
+    } else if (key === 'a') {
+      access = value;
     } else if (key === 't') {
       type = value;
       if (slot) { p[slot].type = value; }
-      if (value === 'IPv4' || value === 'IPv6') { p.network = true; }
+      if (/^(IPv4|IPv6|PIPE|FIFO)$/.test(value)) { p.connected = true; }
     } else if (key === 'n') {
       if (slot) { p[slot].name = unescapeName(value); }
-      if (type === 'unix' && value[0] === '/') { p.network = true; }
+      if (type === 'unix' && value !== '->(none)') { p.connected = true; }
+      if (type === 'REG' && /^[0-9]/.test(fd) && (fd === '1' || access === 'w' || access === 'u')) {
+        p.written.push(unescapeName(value));
+      }
     }
   });
   return found;
@@ -216,11 +224,14 @@ function readSessions(claudeDir, processes, later) {
   return sessions;
 }
 
-// A background session can be waiting without a process of its own.
+// A background session can be waiting without a process of its own. A record of one that
+// cannot be understood may be this one; a folder without a record is not.
 function waitingJob(claudeDir, id) {
   return (listing(claudeDir + '/jobs') || []).some(function (name) {
-    var path = claudeDir + '/jobs/' + name + '/state.json', job = readJSON(path);
-    if (job === null) { return false; }
+    var path = claudeDir + '/jobs/' + name + '/state.json';
+    if (!exists(path)) { return false; }
+    var job = readJSON(path);
+    if (!job || typeof job.sessionId !== 'string') { return true; }
     return (job.sessionId === id || job.resumeSessionId === id) && !/^(done|stopped|failed)$/.test(job.state);
   });
 }
@@ -288,14 +299,18 @@ function readHooks(claudeDir, folders) {
     }
     Object.keys(node).forEach(function (k) { walk(node[k]); });
   }
+  // root: the folder of a plugin, whose manifest may name files instead of holding the hooks.
   function read(path, root) {
     if (!exists(path)) { return; }
     var j = readJSON(path);
-    if (j === null) { hooks.sure = false; return; }
+    if (!j || typeof j !== 'object') { hooks.sure = false; return; }
     try {
-      // A plugin manifest may name files instead of holding the hooks.
-      [].concat(j.hooks || []).forEach(function (h) {
-        if (typeof h === 'string') { if (root) { read(root + '/' + h, null); } } else { walk(h); }
+      [].concat(j.hooks === undefined ? [] : j.hooks).forEach(function (h) {
+        if (h && typeof h === 'object') { walk(h); return; }
+        var file = typeof h === 'string' && root ? root + '/' + h.replace('${CLAUDE_PLUGIN_ROOT}/', '') : null;
+        var named = file && readJSON(file);
+        if (!named || typeof named !== 'object') { hooks.sure = false; return; }
+        walk(named);
       });
     } catch (e) { hooks.sure = false; }
   }
@@ -344,25 +359,28 @@ function tilde(text, home) {
 //
 // VALUE is what a shell takes as one word: quoted, escaped and bare pieces next to each
 // other. A quote that is not closed counts as a bare character.
-var VALUE = '(?:\\[[^\\]]{0,2000}\\]|"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|\\\\.|[^\\s"\'\\\\]|["\'\\\\])+';
-var SCHEME = '(?:(?:Bearer|Basic|Token|Digest|ApiKey|Negotiate|OAuth)\\s+)?';
-var LONG = '[A-Za-z0-9_.-]{0,64}(?:token|secret|passw|passphrase|passcode|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth|cookie)[A-Za-z0-9_.-]{0,64}';
+var VALUE = '(?:\\[[^\\]]{0,2000}\\]|\\\\"(?:(?!\\\\").)*\\\\"|"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|\\\\.|[^\\s"\'\\\\]|["\'\\\\])+';
+var SCHEME = '(?:(?:Bearer|Basic|Token|Digest|ApiKey|Negotiate|OAuth)\\s+(?!-))?';
+var LONG = '[A-Za-z0-9_.-]{0,64}(?:token(?!iz)|secret|passw|passphrase|passcode|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth(?!or(?!iz))|cookie)[A-Za-z0-9_.-]{0,64}';
 var SHORT = '(?:pass|pwd|pw)[0-9]{0,3}';
-var IS = '(?:\\\\?["\'])?\\s*[=:]\\s*';
+var IS = '\\]?(?:\\\\?["\'])?\\s*(?::=|=>|==?|:)\\s*';
 var RULES = [
-  [new RegExp('(://)[^\\s"\']{1,512}@', 'g'), '$1***@'],
-  // A header value goes on to the next option, address or closing quote.
-  [new RegExp('((?:authorization|cookie)' + IS + ')(?:(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
+  [/-----BEGIN.*?(?:-----END[^-]*-----|$)/g, '***'],
+  // User information has a colon, or stands before any slash.
+  [/(:\/\/)([^\s"']+)@/g, function (all, start, user) { return /:|^[^\/]*$/.test(user) ? start + '***@' : all; }],
+  // A header value goes on to the next option, address or quote; a quote after = is part of it.
+  [new RegExp('((?:authorization|cookie)["\']?\\s*:\\s*)(?:=\\\\?"[^"]*"|=\'[^\']*\'|(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
   [new RegExp('(' + LONG + IS + ')' + SCHEME + VALUE, 'gi'), '$1***'],
   [new RegExp('((?:^|[^A-Za-z0-9])' + SHORT + IS + ')' + VALUE, 'gi'), '$1***'],
+  [new RegExp('([a-z0-9](?:Pass|Pwd)' + IS + ')' + VALUE, 'g'), '$1***'],
   [new RegExp('((?:^|[\\s"\'])--?(?:' + LONG + '|(?:[A-Za-z0-9_.-]{0,63}[_.-])?' + SHORT + ')\\s+)(?!--[a-z][a-z-]*(?:[\\s=]|$))' + SCHEME + VALUE, 'gi'), '$1***'],
   [new RegExp('(\\bBearer\\s+)' + VALUE, 'gi'), '$1***'],
   [new RegExp('((?:^|\\s)(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\\s+|=)?)(' + VALUE + ')', 'g'),
-    function (all, option, value) { return value.indexOf(':') >= 0 ? option + '***' : all; }],
-  [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\s+login)\\b.*?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
-  [/(\b(?:mysql|mariadb)\w*\b.*?\s-p)[^\s]+/g, '$1***'],
+    function (all, option, value) { return value.indexOf(':') >= 0 && !/^\d*:\d*$/.test(value) ? option + '***' : all; }],
+  [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\b.*?\\slogin)\\b.*?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
+  [new RegExp('(\\b(?:mysql|mariadb)\\w*\\b.*?\\s-p)(?=\\S)' + VALUE, 'g'), '$1***'],
   [new RegExp('(\\bredis-cli\\b.*?\\s-a\\s*)' + VALUE, 'g'), '$1***'],
-  [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|npm_|hf_|xox[abeprs]-|AKIA|ASIA|AIza|eyJ)[^\s"'\\]*/g, '$1***']
+  [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|xox[abeprs]-|(?:npm_|hf_|AKIA|ASIA|AIza|eyJ)(?=[A-Za-z0-9]{8}))[^\s"'\\]*/g, '$1***']
 ];
 function hide(text) {
   return RULES.reduce(function (t, rule) { return t.replace(rule[0], rule[1]); }, text);
@@ -371,8 +389,15 @@ function hide(text) {
 function shown(text, home) { return printable(tilde(hide(text), home)); }
 
 // The name to print for a program: the last part of its path. A program can give itself
-// another name, with its arguments in it; that one is not a path and is printed whole.
-function programName(path) { return path ? (path[0] === '/' ? base(path) : path) : null; }
+// another name, with its arguments in it: those are hidden like a command before the folders
+// are dropped, and only from the part before the first option.
+function programName(path) {
+  if (!path) { return null; }
+  var clean = hide(path);
+  if (clean[0] !== '/') { return clean; }
+  var option = clean.search(/\s-/), end = option < 0 ? clean.length : option;
+  return base(clean.slice(0, end)) + clean.slice(end);
+}
 
 // A command of the Bash tool stands in the eval of a long line that sets the shell up.
 function toolCommand(args) {
@@ -423,24 +448,37 @@ function between(pid, world) {
     changed = true;
     used += world.later[p].cpu - (same(p) ? world.processes[p].cpu : 0);
   });
-  return { pct: world.window > 0 ? Math.max(0, Math.round(100 * used / world.window)) : null, changed: changed };
+  return { pct: world.window > 0 ? Math.max(0, Math.round(1000 * used / world.window) / 10) : null,
+           any: used > 0.004, changed: changed };
 }
 
-// What the process and everything below it have open. age: seconds since one of them wrote
-// its output file, or null. allFiles: every one of them writes to a file. network: null when
-// the files of one of them could not be read.
+// What the process and everything below it have open. age: seconds since the last change of a
+// file that one of them has open for writing, or null. allFiles: the standard output of every
+// one of them is a file. connected: null when the files of one of them could not be read.
 function openOf(pids, world) {
-  var ages = [], network = false, unread = false;
+  var ages = [], files = 0, connected = false, unread = false;
   pids.forEach(function (p) {
     var open = world.files[p], out = (open && open.out) || {};
     if (!open) { unread = true; return; }
-    if (open.network) { network = true; }
-    var time = out.type === 'REG' ? modified(out.name) : null;
-    if (time !== null) { ages.push(Math.max(0, Math.floor(world.now - time))); }
+    if (open.connected) { connected = true; }
+    if (out.type === 'REG' && modified(out.name) !== null) { files++; }
+    open.written.forEach(function (name) {
+      var time = modified(name);
+      if (time !== null) { ages.push(Math.max(0, Math.floor(world.now - time))); }
+    });
   });
   return { age: ages.length > 0 ? Math.min.apply(null, ages) : null,
-           allFiles: ages.length === pids.length,
-           network: network ? true : unread ? null : false };
+           allFiles: files === pids.length,
+           connected: connected ? true : unread ? null : false };
+}
+
+// stopped: one of them was told to stop and waits to be continued. stuck: one of them was
+// waiting for the system in both readings, which ends by itself or never.
+function haltOf(pids, world) {
+  function state(list, p) { return list[p] ? list[p].stat[0] : ''; }
+  if (pids.some(function (p) { return state(world.processes, p) === 'T' || state(world.later, p) === 'T'; })) { return 'stopped'; }
+  if (pids.some(function (p) { return state(world.processes, p) === 'U' && state(world.later, p) === 'U'; })) { return 'stuck'; }
+  return 'no';
 }
 
 function twinsOf(p, processes, later) { // same parent, same command, still there
@@ -471,11 +509,13 @@ function factsOf(pid, world) {
     session: session.state, record: session.record,
     fromSession: !!(world.sessions && world.sessions.running[p.ppid]),
     below: below,
+    halt: haltOf([pid].concat(below), world),
     work: between(pid, world),
     output: output.name && output.name[0] === '/' ? output.name : output.type,
     open: openOf([pid].concat(below), world),
     twins: twinsOf(p, world.processes, world.later),
     folderOf: folder,
+    programOf: function (q) { var o = world.files[q]; return (o && o.program && o.program.name) || world.paths[q]; },
     hook: hook ? true : world.hooks.sure ? false : null,
     bashTool: isBashTool(p.args)
   };
@@ -484,10 +524,9 @@ function factsOf(pid, world) {
 function verdictOf(f) {
   var twin = f.start !== null && f.age >= OLD_S && f.folder !== null && f.twins.some(function (q) {
     return q.pid !== f.pid && q.start !== null && Math.abs(q.start - f.start) <= TWIN_S &&
-      f.age + (f.start - q.start) >= OLD_S && f.folderOf(q.pid) === f.folder;
+      f.age + (f.start - q.start) >= OLD_S && f.folderOf(q.pid) === f.folder &&
+      f.programOf(q.pid) === f.programOf(f.pid);
   });
-  if (f.fromSession && twin && f.hook === false && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
-
   var busy = f.work.pct !== null && f.work.pct >= BUSY_PCT;
   var wrote = f.open.age !== null && f.open.age < OLD_S;
   if (f.session === 'running') {
@@ -495,6 +534,7 @@ function verdictOf(f) {
     if (f.work.changed) { return ['in-use', 'below-changed']; }
     if (wrote) { return ['in-use', 'output-changed']; }
     if (f.fromSession && f.hook) { return ['in-use', 'waiting-hook']; }
+    if (f.fromSession && twin && f.hook === false && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
   }
   // From here on every line is a reason not to call it unused, until none is left.
   if (!f.own) { return ['cannot-tell', 'not-yours']; }
@@ -502,13 +542,14 @@ function verdictOf(f) {
   if (f.kind === 'app' || f.launchd || (f.leads && f.ppid === 1)) {
     return ['cannot-tell', 'stays-by-design'];
   }
+  if (f.halt !== 'no') { return ['cannot-tell', 'stopped-or-stuck']; }
   if (f.session === 'running') { return ['cannot-tell', 'idle-in-running-session']; }
   if (f.session === 'none') { return ['cannot-tell', 'no-session-known']; }
   if (f.session !== 'not-running') { return ['cannot-tell', 'not-enough-known']; }
-  if (busy || f.work.changed || wrote) { return ['cannot-tell', 'working-without-session']; }
+  if (f.work.any || f.work.changed || wrote) { return ['cannot-tell', 'working-without-session']; }
   if (f.ppid !== 1) { return ['cannot-tell', 'parent-still-running']; }
   if (f.age !== null && f.age < OLD_S) { return ['cannot-tell', 'too-young']; }
-  if (f.open.network) { return ['cannot-tell', 'has-connection']; }
+  if (f.open.connected) { return ['cannot-tell', 'has-connection']; }
   if (f.age === null || f.work.pct === null || !f.open.allFiles || f.launchd === null ||
       f.kind === UNKNOWN) {
     return ['cannot-tell', 'not-enough-known'];
@@ -543,13 +584,14 @@ function block(pid, world) {
     'session_folder=' + text(record.cwd),
     'session_name=' + text(record.name),
     'session_status=' + text(record.status),
+    'halted=' + f.halt,
     'below=' + f.below.length,
     'below_list=' + (list || 'none'),
     'below_changed=' + (f.work.changed ? 'yes' : 'no'),
     'cpu_pct=' + number(f.work.pct),
     'output=' + text(f.output),
     'output_age_s=' + number(f.open.age),
-    'connection=' + known(f.open.network),
+    'connection=' + known(f.open.connected),
     'same_command=' + f.twins.length,
     'hook_name=' + known(f.hook),
     'launchd=' + known(f.launchd),

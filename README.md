@@ -53,10 +53,12 @@ Mac 變慢、風扇一直轉、一登入就很卡時，量測 CPU 負載、記�
 
 | 判斷 | 什麼時候 |
 |---|---|
-| 還在用 | 開它的 Claude Code 工作階段還在，而且它（連同底下的程式）在用 CPU、剛開始或結束了底下的程式、10 分鐘內寫過輸出檔，或是等著被叫醒的 hook |
+| 還在用 | 開它的 Claude Code 工作階段還在，而且它（連同底下的程式）在用 CPU、剛開始或結束了底下的程式、開著寫的檔案 10 分鐘內有改變，或是等著被叫醒的 hook |
 | 重複 | 同一個工作階段在 60 秒內、同一個資料夾開了兩份以上相同的指令，都超過 10 分鐘，不是 hook，也不是 Bash 工具開的指令 |
-| 沒有用了 | 是你的程式、開了超過 10 分鐘，工作階段與父程序都不在；它和底下的程式都沒有用 CPU、10 分鐘以上沒寫輸出檔、沒有開著連線，也不是 app 或背景服務 |
+| 沒有用了 | 是你的程式、開了超過 10 分鐘，工作階段與父程序都不在；它和底下的程式都沒有用 CPU、開著寫的檔案 10 分鐘以上沒有改變、沒有開著連線或管線、沒有被暫停，也不是 app 或背景服務 |
 | 看不出來 | 其他全部。讀不到的事實一律算在這裡 |
+
+安靜地等著的程式（排隊、等檔案變動、隔很久才檢查一次）量起來和沒有用的一樣，所以「沒有用了」只表示量不到還有人要它的跡象，由你決定。
 
 它不結束任何程式。工作階段的歸屬來自 `~/.claude/sessions/` 的紀錄與程序環境裡的 `CLAUDE_CODE_SESSION_ID`、`CLAUDE_PID` 兩個值；環境的其他內容不印出，也不寫進檔案。執行中，所有程序的指令列會寫進只有你讀得到的暫存資料夾，結束時刪掉；被強制結束時會留下來。印出的指令、名稱與資料夾裡，看起來像密碼或金鑰的部分會換成 `***`，這是盡力而為，不保證沒有漏掉。
 
@@ -90,7 +92,7 @@ bash plugin/scripts/res-diag.sh startup        # 會自己啟動的 launchd 項�
 bash plugin/scripts/res-diag.sh label com.example.sync   # 這個 label 出現在哪些 plist，含 /System/Library；結束碼 5 表示有檔案讀不了
 bash plugin/scripts/res-diag.sh show heavy-swap
 bash plugin/scripts/res-diag.sh find example-server     # 名稱或指令含有這段字的程序；沒有時結束碼 3
-bash plugin/scripts/res-diag.sh process 1234 5678       # 這幾支是什麼、誰開的、判斷與依據，約 8 秒，最多 20 支
+bash plugin/scripts/res-diag.sh process 1234 5678       # 這幾支是什麼、誰開的、判斷與依據，約 9 秒，最多 20 支
 ```
 
 `match` 的 `--resource` 可以寫在檔案前面或後面；`--resource general` 沒有給檔案時會量全部三種資源，因為跨資源的條目可以用任何訊號。除了這些寫法，`probe` 與 `match` 不接受別的：空的資源、多出來的參數、第二個檔案、不認得的選項，結束碼都是 64，stdout 不印任何東西（原因印在 stderr）。打錯的參數不會變成「量全部」。沒有對到任何條目時 `match` 的結束碼是 3，這只表示沒有對到已知的狀況，不表示數字正常。
@@ -163,8 +165,8 @@ running_third_party_services=9
 | 動手前後認出目標用的唯讀指令：`ps -o uid=,lstart=,comm= -p`、`launchctl print`、`launchctl print-disabled` | 指令本身已實測（macOS 27.3，2026-11-22），包含 `launchctl print` 對不存在的服務回報 `Could not find service`。pid 被重複使用、同意之後檔案被換掉、沒有載入的項目只停用、停用之後的輸出，這幾種情形都沒有實際遇過 |
 | 知識庫的解法：`kill`、`launchctl bootout`／`disable` 與復原 | 未驗證。沒有在這個工具裡執行過，也沒有量過做了之後改善多少 |
 | 腳本對合成輸入的行為 | 只在測試裡驗過（`tests/test_probe.sh` 111 項、`tests/test_kb.sh` 94 項） |
-| `res-diag.sh find`、`process` | 已實測（macOS 27.4、Claude Code 2.1.358，2026-12-29）：約三千六百個程序的機器，查 17 支約 8 秒，其中 5 秒是兩次讀取的間隔。實際出現過「還在用」與「看不出來」；「重複」與「沒有用了」只在測試裡驗過（`tests/test_process.sh` 181 項） |
-| 九個 skill 的界線 | 只檢查過文字（`tests/test_skills.sh` 293 項）。Claude 讀了之後是否照做、是否選到對的那一個 skill，沒有用真的對話跑過 |
+| `res-diag.sh find`、`process` | 已實測（macOS 27.4、Claude Code 2.1.358，2026-12-30）：約三千六百個程序的機器，查 20 支約 9 秒，其中 5 秒是兩次讀取的間隔。實際出現過「還在用」與「看不出來」；「重複」與「沒有用了」只在測試裡驗過（`tests/test_process.sh` 223 項） |
+| 九個 skill 的界線 | 只檢查過文字（`tests/test_skills.sh` 294 項）。Claude 讀了之後是否照做、是否選到對的那一個 skill，沒有用真的對話跑過 |
 | 其他 macOS 版本、Intel 的 Mac | 未驗證 |
 
 ## 需求

@@ -378,7 +378,7 @@ session_marks() {
 # open_files PIDS: the folder, the program and the open files and sockets of each process
 open_files() {
   if [ -n "${RES_DIAG_LSOF:-}" ]; then cat "$RES_DIAG_LSOF" 2>/dev/null; return; fi
-  LC_ALL=C lsof -w -n -P -a -p "$1" -Fftn 2>/dev/null
+  LC_ALL=C lsof -w -n -P -a -p "$1" -Fafnt 2>/dev/null
   return 0
 }
 

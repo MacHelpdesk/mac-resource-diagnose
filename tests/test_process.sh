@@ -35,16 +35,16 @@ JOB=/opt/example/bin/example-job
 SERVER=/opt/example/bin/example-server
 row() { printf '%5s %5s %5s   501 %-4s %s 2026 %9s %s\n' "$@"; }
 # add PID PARENT START CPU1 CPU2 PROGRAM ARGS: CPU1 or CPU2 is - when that reading does not
-# have it; PARENT2 (its parent in the second reading) is taken from the caller.
+# have it; PARENT2 (its parent in the second reading) and STAT are taken from the caller.
 add() {
-  [ "$4" = - ] || row "$1" "$2" "$1" S "$3" "$4" "$7" >> "$W/first"
-  [ "$5" = - ] || row "$1" "${PARENT2:-$2}" "$1" S "$3" "$5" "$7" >> "$W/second"
+  [ "$4" = - ] || row "$1" "$2" "$1" "${STAT:-S}" "$3" "$4" "$7" >> "$W/first"
+  [ "$5" = - ] || row "$1" "${PARENT2:-$2}" "$1" "${STAT:-S}" "$3" "$5" "$7" >> "$W/second"
   printf '%5s %5s   0.0   1000 %s\n' "$1" "$2" "$6" >> "$W/paths"
 }
 from() { printf '%s\tread\n%s\tCLAUDE_CODE_SESSION_ID=%s\n' "$1" "$1" "$2" >> "$W/environ"; } # PID SESSION
-files() { # PID FOLDER OUTPUT [MORE]: OUTPUT is the name of a log, or unix
+files() { # PID FOLDER OUTPUT [MORE]: OUTPUT is the name of a log, unix or null
   printf 'p%s\nfcwd\ntDIR\nn%s\nf1\n' "$1" "$2"
-  if [ "$3" = unix ]; then printf 'tunix\nn->0x1\n'; else printf 'tREG\nn%s/%s.log\n' "$W" "$3"; fi
+  if [ "$3" = unix ]; then printf 'tunix\nn->0x1\n'; elif [ "$3" = null ]; then printf 'tCHR\nn/dev/null\n'; else printf 'tREG\nn%s/%s.log\n' "$W" "$3"; fi
   [ -z "${4:-}" ] || printf "$4"
 }  >> "$W/lsof"
 H=/home-folder/work/project
@@ -70,6 +70,26 @@ add 228 100 'Sun Dec 20 11:49:40' 0:01.00 0:01.00 $SERVER "$SERVER g"; files 228
 add 232 1 "$OLD" 0:00.02 0:00.02 /opt/example/bin/example-watch '/opt/example/bin/example-watch hook'; from 232 session-one; files 232 $H 2h
 left 401 3h 'f5\ntIPv4\nn127.0.0.1:8080\n'
 left 402 3h 'f5\ntunix\nn/tmp/example.sock\n'
+left 440 3h 'f5\ntunix\nn->0x2\n'
+left 441 3h 'f0\ntPIPE\nn->0x2\n'
+left 442 3h 'f5\ntunix\nn->(none)\n'
+left 443 3h "f2\naw\ntREG\nn$W/fresh.log\n"
+left 444 3h "f7\nau\ntREG\nn$W/fresh.log\n"
+left 445 3h "f7\nar\ntREG\nn$W/fresh.log\n"
+left 446 null
+STAT=T left 447
+STAT=U left 448
+CPU2=0:01.02 left 449
+STAT=T add 450 1 "$OLD" 0:01.00 0:01.00 $JOB "$JOB paused"; from 450 session-one; files 450 $H 2h
+left 451; from 451 session-resumed
+STAT=Ss add 452 300 "$OLD" 0:01.00 0:01.00 $JOB "$JOB leads"; from 452 session-gone; files 452 $H 3h
+add 453 100 "$OLD" 0:01.00 0:05.00 $SERVER "$SERVER h"; files 453 $H 2h
+add 454 100 "$OLD" 0:01.00 0:05.00 $SERVER "$SERVER h"; files 454 $H 2h
+add 455 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/one "node x"; files 455 $H 2h
+add 456 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/two "node x"; files 456 $H 2h
+add 457 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/example-project /opt/example/bin/example-project; files 457 $H 2h
+add 458 100 "$OLD" 0:01.00 0:01.00 /opt/example/bin/example-local /opt/example/bin/example-local; files 458 $H 2h
+add 459 1 "$OLD" 0:01.00 0:01.00 "/opt/bin/tool token=a/hunter2 --password a/hunter2" "/opt/bin/tool token=a/hunter2 --password a/hunter2"
 left 403; add 404 403 "$OLD" 0:01.00 0:01.00 $JOB "$JOB part"; files 404 $H fresh
 left 405; add 406 405 "$OLD" 0:01.00 0:01.00 $JOB "$JOB part"; files 406 $H unix
 left 407; add 408 407 "$OLD" 0:01.00 -       $JOB "$JOB part"; files 408 $H 3h
@@ -95,9 +115,14 @@ for n in 1 2 3 4 5 6 7; do add 43$n 430 "$OLD" 0:00.00 0:00.00 $JOB "$JOB part $
 add 430 1 "$OLD" 0:01.00 0:01.00 $JOB "$JOB many"; from 430 session-gone; files 430 $H 3h
 
 cat > "$W/claude/sessions/500.json" <<'J'
-{"pid":500,"sessionId":"session-new","cwd":"/home-folder/work/new","name":"token=hunter2","status":"busy","procStart":"Sun Dec 20 11:59:59 2026"}
+{"pid":500,"sessionId":"session-new","cwd":"@W@/new","name":"token=hunter2","status":"busy","procStart":"Sun Dec 20 11:59:59 2026"}
 J
-mkdir -p "$W/claude/jobs/a" "$W/claude/jobs/b"
+sed "s|@W@|$W|" "$W/claude/sessions/500.json" > "$W/500" && mv "$W/500" "$W/claude/sessions/500.json"
+mkdir -p "$W/new/.claude"
+echo '{"hooks":{"Stop":[{"hooks":[{"command":"example-project"}]}]}}' > "$W/new/.claude/settings.json"
+echo '{"hooks":{"Stop":[{"hooks":[{"command":"example-local"}]}]}}' > "$W/claude/settings.local.json"
+mkdir -p "$W/claude/jobs/a" "$W/claude/jobs/b" "$W/claude/jobs/c" "$W/claude/jobs/empty"
+echo '{"sessionId":"session-first","resumeSessionId":"session-resumed","state":"working"}' > "$W/claude/jobs/c/state.json"
 echo '{"sessionId":"session-waiting","state":"blocked"}' > "$W/claude/jobs/a/state.json"
 echo '{"sessionId":"session-finished","state":"done"}' > "$W/claude/jobs/b/state.json"
 
@@ -133,9 +158,24 @@ hidden 'sshpass -p hunter2 ssh host' 'sshpass -p *** ssh host'
 hidden 'mysql -u me -phunter2 db' 'mysql -u me -p*** db'
 hidden 'curl -sSu me:pw --proxy-user me:pw u' 'curl -sSu *** --proxy-user *** u'
 hidden 'python -c api_key = "hunter2"' 'python -c api_key = ***'
-hidden 'tool ghp_a gho_a ghs_a github_pat_a xoxb-a xoxp-a AKIAa eyJa npm_a glpat-a' 'tool *** *** *** *** *** *** *** *** *** ***'
+hidden 'tool ghp_a gho_a ghs_a github_pat_a xoxb-a xoxp-a AKIAabcdefgh eyJabcdefgh npm_abcdefgh glpat-a' 'tool *** *** *** *** *** *** *** *** *** ***'
 hidden 'tool [sk-abc] risk-abc' 'tool [*** risk-abc'
 hidden "$(printf 'tool a\007b\342\200\213c\363\240\201\201d')" 'tool a?b?c?d'
+hidden 'curl -d user[password]=hunter2 u' 'curl -d user[password]=*** u'
+hidden 'curl -d "{\"password\": \"a b c\"}" u' 'curl -d "{\"password\": *** u'
+hidden 'curl -H Cookie: a="b"; sid=hunter2 https://example.com' 'curl -H Cookie: *** https://example.com'
+hidden 'curl -H Authorization: Digest a="b", c="d" https://example.com' 'curl -H Authorization: *** https://example.com'
+hidden 'docker --context prod login -u me -p hunter2 reg' 'docker --context prod login -u me -p *** reg'
+hidden 'ruby -e password => "a b", token == "c", key_token := d' 'ruby -e password => *** token == *** key_token := ***'
+hidden "mysql -u me -p'a hunter2' db" 'mysql -u me -p*** db'
+hidden 'tool --private-key -----BEGIN KEY----- a b -----END KEY----- run' 'tool --private-key *** run'
+hidden 'tool --key -----BEGIN KEY----- a b' 'tool --key ***'
+hidden 'tool dbPass=hunter2 bypass=1' 'tool dbPass=*** bypass=1'
+hidden 'cookie=1; while sleep 60; do ./check; done' 'cookie=*** while sleep 60; do ./check; done'
+hidden 'tool --auth-type basic --out result.csv' 'tool --auth-type *** --out result.csv'
+hidden 'python hf_train.py --tokenizer bert --author Che' 'python hf_train.py --tokenizer bert --author Che'
+hidden 'npx https://registry.npmjs.org/@scope/pkg' 'npx https://registry.npmjs.org/@scope/pkg'
+hidden 'docker run -u 1000:1000 image' 'docker run -u 1000:1000 image'
 tail300="$(printf 'x%.0s' $(seq 1 290))"
 hidden "tool $tail300 --token abcdefghijkl" "$(printf '%s' "tool $tail300 --token ***" | cut -c1-300)…"
 
@@ -188,6 +228,8 @@ LSOF=/nonexistent go no-lsof process 210 260
 LAUNCHCTL=/nonexistent go no-launchctl process 260
 printf '260\tread\n260\tCLAUDE_CODE_SESSION_ID=session-gone\n260\tCLAUDE_PID=300\n' > "$W/environ-pid"
 ENVIRON="$W/environ-pid" go claude-pid process 260
+printf '260\tread\n260\tCLAUDE_CODE_SESSION_ID=session-gone\n260\tCLAUDE_PID=267\n' > "$W/environ-young"
+ENVIRON="$W/environ-young" go claude-young process 260
 mkdir "$W/agents"; printf '<plist version="1.0"><dict><key>Label</key><string>com.example.service</string></dict></plist>' > "$W/agents/a.plist"
 AGENTS="$W/agents" go agent process 264
 wait
@@ -196,12 +238,18 @@ variant() { cp -R "$W/claude" "$W/claude-$1"; ( cd "$W/claude-$1" && eval "$2" )
 variant nostart 'sed "s/procStart/started/" sessions/100.json > t && mv t sessions/100.json'
 variant zone 'sed "s/09:00:00/18:00:00/" sessions/100.json > t && mv t sessions/100.json'
 variant second 'sed "s/09:00:00/09:00:01/" sessions/100.json > t && mv t sessions/100.json'
+variant minute 'sed "s/09:00:00/09:00:59/" sessions/100.json > t && mv t sessions/100.json'
+variant badjob 'echo "{" > jobs/b/state.json'
+variant oldjob 'echo "{}" > jobs/b/state.json'
 variant noid 'sed "s/sessionId/id/" sessions/100.json > t && mv t sessions/100.json'
 variant garbled 'echo "not json" > sessions/100.json'
 variant renamed 'mv sessions/100.json sessions/session-one.json'
 variant norecords 'rm sessions/*.json'
 variant badhooks 'echo "not json" > plugins/cache/example/example-hooks/1.0.0/hooks/hooks.json'
 variant oddhooks 'echo "{\"hooks\":{\"a\":[{\"command\":\"x\",\"args\":[{\"toString\":1}]}]}}" > settings.json'
+variant hooksfive 'echo "{\"hooks\":5}" > settings.json'
+variant hooksgone 'mkdir -p plugins/cache/example/more/1.0.0/.claude-plugin && echo "{\"hooks\":\"./gone.json\"}" > plugins/cache/example/more/1.0.0/.claude-plugin/plugin.json'
+variant hooksfile 'mkdir -p plugins/cache/example/more/1.0.0/.claude-plugin && echo "{\"hooks\":\"\${CLAUDE_PLUGIN_ROOT}/h.json\"}" > plugins/cache/example/more/1.0.0/.claude-plugin/plugin.json && echo "{\"Stop\":[{\"hooks\":[{\"command\":\"example-server\"}]}]}" > plugins/cache/example/more/1.0.0/h.json'
 variant manifest 'mkdir -p plugins/cache/example/more/1.0.0/.claude-plugin && echo "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"command\":\"/opt/example/bin/example-server x\"}]}]}}" > plugins/cache/example/more/1.0.0/.claude-plugin/plugin.json'
 wait
 
@@ -260,17 +308,22 @@ eq "process 422: the command of the Bash tool" "Bash tool: TOKEN=*** ./deploy ~/
 eq "process 422: folder" "~/測 token=***" "$(value 422 folder)"
 eq "process 421: session_name" "token=***" "$(value 421 session_name)"
 eq "process 423: titles" "worker --password *** 424 main --password ***" "$(value 423 name) $(value 423 parent)"
-eq "process: keys and their order" "pid found name kind own started age_s parent group_leader folder command session session_folder session_name session_status below below_list below_changed cpu_pct output output_age_s connection same_command hook_name launchd verdict reason" \
-  "$(out pid-order | tail -27 | sed 's/=.*//' | xargs)"
+eq "process 447: halted" "stopped stuck no" "$(value 447 halted) $(value 448 halted) $(value 260 halted)"
+eq "process 449: a little CPU" "0.4" "$(value 449 cpu_pct)"
+eq "process 459: a title that begins with a path" "tool token=*** --password ***" "$(value 459 name)"
+eq "process: keys and their order" "pid found name kind own started age_s parent group_leader folder command session session_folder session_name session_status halted below below_list below_changed cpu_pct output output_age_s connection same_command hook_name launchd verdict reason" \
+  "$(out pid-order | tail -28 | sed 's/=.*//' | xargs)"
 
 # spectra-scenario: suspect-process-diagnosis / a process whose parent is gone / a session record with a pid that was used again
 eq "process 270: the record of a reused pid does not count" "not-running unknown" "$(value 270 session) $(value 270 session_folder)"
 
 # spectra-scenario: suspect-process-diagnosis / a session record that cannot be compared / records that leave the session unknown
-for v in nostart zone second noid garbled renamed norecords no-claude no-environ; do
+for v in nostart zone second minute badjob oldjob noid garbled renamed norecords no-claude no-environ; do
   eq "$v: 260 is not called unused" "unknown cannot-tell" "$(field $v 260 session) $(field $v 260 verdict)"
 done
 eq "CLAUDE_PID still runs" "running" "$(field claude-pid 260 session)"
+eq "CLAUDE_PID names a younger process" "not-running" "$(field claude-young 260 session)"
+eq "a background session under its new id" "unknown" "$(value 451 session)"
 eq "a background session that waits" "unknown" "$(value 418 session)"
 eq "a background session that is done" "not-running" "$(value 419 session)"
 eq "a session that started in between" "running" "$(value 421 session)"
@@ -335,8 +388,24 @@ verdict 274 cannot-tell stays-by-design
 verdict 264 cannot-tell stays-by-design
 verdict 420 cannot-tell stays-by-design
 verdict 265 cannot-tell no-session-known
-verdict 266 cannot-tell not-enough-known
-verdict 405 cannot-tell not-enough-known
+verdict 266 cannot-tell has-connection
+verdict 405 cannot-tell has-connection
+verdict 440 cannot-tell has-connection
+verdict 441 cannot-tell has-connection
+verdict 442 no-longer-used session-gone-and-idle
+verdict 443 cannot-tell working-without-session
+verdict 444 cannot-tell working-without-session
+verdict 445 no-longer-used session-gone-and-idle
+verdict 446 cannot-tell not-enough-known
+verdict 447 cannot-tell stopped-or-stuck
+verdict 448 cannot-tell stopped-or-stuck
+verdict 449 cannot-tell working-without-session
+verdict 450 cannot-tell stopped-or-stuck
+verdict 452 cannot-tell parent-still-running
+verdict 453 in-use using-cpu
+verdict 455 cannot-tell idle-in-running-session
+verdict 457 in-use waiting-hook
+verdict 458 in-use waiting-hook
 verdict 416 cannot-tell not-enough-known
 verdict 418 cannot-tell not-enough-known
 verdict 401 cannot-tell has-connection
@@ -354,9 +423,10 @@ eq "LaunchAgents: stays" "stays-by-design" "$(field agent 264 reason)"
 eq "no launchd list: 260 is not called unused" "unknown cannot-tell" "$(field no-launchctl 260 launchd) $(field no-launchctl 260 verdict)"
 eq "no open files: 260 is not called unused" "cannot-tell" "$(field no-lsof 260 verdict)"
 eq "no open files: 210 is not called a duplicate" "cannot-tell" "$(field no-lsof 210 verdict)"
-for v in badhooks oddhooks; do
+for v in badhooks oddhooks hooksfive hooksgone; do
   eq "$v: 210 is not called a duplicate" "unknown cannot-tell" "$(field $v 210 hook_name) $(field $v 210 verdict)"
 done
+eq "a hook in a file that a manifest names" "yes waiting-hook" "$(field hooksfile 210 hook_name) $(field hooksfile 210 reason)"
 eq "a hook in a plugin manifest" "yes waiting-hook" "$(field manifest 210 hook_name) $(field manifest 210 reason)"
 
 # --- process: what is not printed
@@ -393,7 +463,7 @@ eq "stand-ins: cpu_pct from the measured time" "0" "$(field real 403 cpu_pct)"
 eq "stand-ins: what is kept of the environment" "403 read;403 CLAUDE_CODE_SESSION_ID=session-gone;403 CLAUDE_PID=99999;" "$(tr '\t\n' ' ;' < "$W/seen/environ" 2>/dev/null)"
 eq "stand-ins: no credential in a file" "" "$(grep -rl hunter2secret "$W/seen")"
 eq "stand-ins: no credential printed" "0" "$(grep -c hunter2secret "$W/real.out")"
-eq "stand-ins: files of the process and of what is below it" "1" "$(grep -cx 'lsof -w -n -P -a -p 403,404 -Fftn' "$W/calls")"
+eq "stand-ins: files of the process and of what is below it" "1" "$(grep -cx 'lsof -w -n -P -a -p 403,404 -Fafnt' "$W/calls")"
 eq "stand-ins: ps is given one pid at a time" "0" "$(grep -c '^ps .*-p [0-9]*,' "$W/calls")"
 # spectra-scenario: suspect-process-diagnosis / a program that runs twice / find leaves out its own command
 # This ps lists the script that called it, itself, a shell above the script and one other

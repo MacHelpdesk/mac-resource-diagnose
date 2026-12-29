@@ -30,23 +30,24 @@ A program that a monitor calls suspicious is not always one that nobody needs. T
 ---
 ### Requirement: process prints what is known about each pid
 
-`res-diag.sh process PID...` SHALL take one to twenty pids and print one block per pid, in the order given, separated by an empty line. A block SHALL start with `pid=` and `found=`. When the process does not exist, or was replaced by another one while it was measured, `found` SHALL be `no` and the block SHALL end there. Otherwise the block SHALL hold these keys, each once: `name`, `kind`, `own`, `started`, `age_s`, `parent`, `group_leader`, `folder`, `command`, `session`, `session_folder`, `session_name`, `session_status`, `below`, `below_list`, `below_changed`, `cpu_pct`, `output`, `output_age_s`, `connection`, `same_command`, `hook_name`, `launchd`, `verdict`, `reason`. A value that cannot be read SHALL be `unknown`, never a number. It SHALL exit 64 with nothing on stdout for no pid, for more than twenty and for an argument that is not a positive number, and exit 5 when the process list cannot be read.
+`res-diag.sh process PID...` SHALL take one to twenty pids and print one block per pid, in the order given, separated by an empty line. A block SHALL start with `pid=` and `found=`. When the process does not exist, or was replaced by another one while it was measured, `found` SHALL be `no` and the block SHALL end there. Otherwise the block SHALL hold these keys, each once: `name`, `kind`, `own`, `started`, `age_s`, `parent`, `group_leader`, `folder`, `command`, `session`, `session_folder`, `session_name`, `session_status`, `halted`, `below`, `below_list`, `below_changed`, `cpu_pct`, `output`, `output_age_s`, `connection`, `same_command`, `hook_name`, `launchd`, `verdict`, `reason`. A value that cannot be read SHALL be `unknown`, never a number. It SHALL exit 64 with nothing on stdout for no pid, for more than twenty and for an argument that is not a positive number, and exit 5 when the process list cannot be read.
 
 In what follows, "the tree" is the process and all processes below it.
 
-- `cpu_pct` SHALL be the processor time that the tree used between two readings, in percent of one core. A process that is in the tree in only one of the readings counts with what it used between them, as far as it can be read.
+- `halted` SHALL be `stopped` when a process of the tree is stopped in one of the readings, `stuck` when one of them waits for the system without being interruptible in both, and `no` otherwise.
+- `cpu_pct` SHALL be the processor time that the tree used between two readings, in percent of one core with one decimal. A process that is in the tree in only one of the readings counts with what it used between them, as far as it can be read.
 - `below` SHALL be the number of processes below it, `below_list` the pid and name of the first five, and `below_changed` whether one of them started, ended or got another parent between the readings.
-- `output_age_s` SHALL be the number of seconds since the output file of a process of the tree was last written, the most recent one.
-- `connection` SHALL be `yes` when a process of the tree has an internet socket or a socket with a name in the file system, and `unknown` when the open files of one of them could not be read.
+- `output_age_s` SHALL be the number of seconds since the last change of a regular file that a process of the tree has as its standard output or standard error or has open for writing, the most recent one.
+- `connection` SHALL be `yes` when a process of the tree has an internet socket, a pipe, or a local socket, except a local socket whose other end is gone, and `unknown` when the open files of one of them could not be read.
 - `same_command` SHALL count the processes with the same parent and the same command that are in both readings, this one included.
-- `hook_name` SHALL be `yes` when the program is named in the hooks of the user settings, of the settings in the folder of a running session, or of a cached plugin, and `unknown` when it is not and one of those files cannot be understood.
+- `hook_name` SHALL be `yes` when the program is named in the hooks of the user settings, of the settings in the folder of a running session, or of a cached plugin, and `unknown` when it is not and one of those files, or a file that a plugin manifest names for its hooks, is missing where it is named or cannot be understood.
 - `kind` SHALL be one of the four values of `top`, except that a program inside a framework is not an `app`: the interpreter of Python is stored in one.
 
 `session` SHALL be:
 
 - `running` when the process is that of a running session of Claude Code or below one, when its environment names a running session, or when the process that its environment names as that of the session runs and is not younger than this one.
 - `none` when the environment can be read and names no session.
-- `not-running` when the environment names a session, every session record of a running process could be compared, at least one of them belongs to a running session, and no background session with that id is still open.
+- `not-running` when the environment names a session, every session record of a running process could be compared, at least one of them belongs to a running session, and every record of a background session can be understood and none with that id is still open.
 - `unknown` otherwise.
 
 A session record SHALL count only when a process with its pid runs and started at the recorded time. A record SHALL count as one that could not be compared when it has no session id or no readable start, when its start is at most 60 seconds from that of the process, when it differs by whole quarters of an hour up to 14 hours, or when its file is not named by a pid. macOS hides the environment of the programs that come with it, the shells included; for such a process the environment of a process directly below it SHALL be used, because that one inherited it.
@@ -99,6 +100,8 @@ Process 260 names a session that has no record. Each row changes one thing about
 | start one second off | unknown |
 | no session id in the record | unknown |
 | the record is not JSON | unknown |
+| start 59 seconds off | unknown |
+| the record of a background session cannot be read, or has no session id | unknown |
 | the file is named after the session, not after the pid | unknown |
 | no records at all | unknown |
 
@@ -107,15 +110,16 @@ Process 260 names a session that has no record. Each row changes one thing about
 
 `verdict` SHALL be the first of these that holds:
 
-1. `duplicate` (`same-command-twice`): the parent is the process of a running session; another process with this parent has the same command and the same folder, is in both readings and started within 60 seconds of this one; both started at least 600 seconds ago; the command is not one that the Bash tool runs; and `hook_name` is `no`.
-2. `in-use`: `session` is `running` and one of these holds, in this order: `cpu_pct` is at least 1 (`using-cpu`), `below_changed` is `yes` (`below-changed`), `output_age_s` is below 600 (`output-changed`), or the parent is the process of a running session and `hook_name` is `yes` (`waiting-hook`).
+1. `in-use`: `session` is `running` and one of these holds, in this order: `cpu_pct` is at least 1 (`using-cpu`), `below_changed` is `yes` (`below-changed`), `output_age_s` is below 600 (`output-changed`), or the parent is the process of a running session and `hook_name` is `yes` (`waiting-hook`).
+2. `duplicate` (`same-command-twice`): the parent is the process of a running session; another process with this parent has the same program file, the same command and the same folder, is in both readings and started within 60 seconds of this one; both started at least 600 seconds ago; the command is not one that the Bash tool runs; and `hook_name` is `no`.
 3. `cannot-tell`, when one of these holds, in this order:
    - `not-yours`: the process does not belong to the current user.
    - `stays-by-design`: it is part of an app, is run by launchd, or leads a terminal session of its own and has no parent.
+   - `stopped-or-stuck`: `halted` is not `no`.
    - `idle-in-running-session`: `session` is `running`.
    - `no-session-known`: `session` is `none`.
    - `not-enough-known`: `session` is `unknown`.
-   - `working-without-session`: `cpu_pct` is at least 1, `below_changed` is `yes`, or `output_age_s` is below 600.
+   - `working-without-session`: the tree used any processor time that can be measured, `below_changed` is `yes`, or `output_age_s` is below 600.
    - `parent-still-running`: its parent is not launchd.
    - `too-young`: it started less than 600 seconds ago.
    - `has-connection`: `connection` is `yes`.
@@ -146,6 +150,9 @@ The words in parentheses and those before the colons are the closed list for `re
 | 230: idle, computes below it, session running | in-use | using-cpu |
 | 240: idle, output changed 4 minutes ago, session running | in-use | output-changed |
 | 409: idle, a process below it ended between the readings, session running | in-use | below-changed |
+| 450: as 250, but it is stopped | cannot-tell | stopped-or-stuck |
+| 453, 454: as 210, but both use the processor | in-use | using-cpu |
+| 455, 456: as 210, but two programs that give themselves the same title | cannot-tell | idle-in-running-session |
 | 250: idle, output changed 2 hours ago, session running | cannot-tell | idle-in-running-session |
 | 251: as 250, but it leads a terminal session of its own and its parent is gone | cannot-tell | stays-by-design |
 | 260: idle, output changed 3 hours ago, session not running | no-longer-used | session-gone-and-idle |
@@ -155,7 +162,15 @@ The words in parentheses and those before the colons are the closed list for `re
 | 411: as 260, but a process below it got another parent and used the processor | cannot-tell | working-without-session |
 | 401: as 260, but it listens on a port | cannot-tell | has-connection |
 | 402: as 260, but it has a named socket | cannot-tell | has-connection |
-| 405: as 260, but a process below it does not write to a file | cannot-tell | not-enough-known |
+| 440: as 260, but it is connected to a local socket | cannot-tell | has-connection |
+| 441: as 260, but it reads from a pipe | cannot-tell | has-connection |
+| 442: as 260, with a local socket whose other end is gone | no-longer-used | session-gone-and-idle |
+| 443: as 260, but its error output changed 4 minutes ago | cannot-tell | working-without-session |
+| 444: as 260, but another file that it writes changed 4 minutes ago | cannot-tell | working-without-session |
+| 447: as 260, but it is stopped | cannot-tell | stopped-or-stuck |
+| 448: as 260, but it waits for the system in both readings | cannot-tell | stopped-or-stuck |
+| 449: as 260, but it used 0.02 seconds of processor time | cannot-tell | working-without-session |
+| 405: as 260, but the output of a process below it is a local socket | cannot-tell | has-connection |
 | 416: as 260, but its open files cannot be read | cannot-tell | not-enough-known |
 | 418: as 260, but the session is a background session that waits | cannot-tell | not-enough-known |
 | 419: as 260, and the session is a background session that is done | no-longer-used | session-gone-and-idle |
@@ -165,7 +180,8 @@ The words in parentheses and those before the colons are the closed list for `re
 | 420: an app that no session started | cannot-tell | stays-by-design |
 | 264: as 260, but run by launchd | cannot-tell | stays-by-design |
 | 265: as 260, but nothing points to a session | cannot-tell | no-session-known |
-| 266: as 260, but its output is not a file | cannot-tell | not-enough-known |
+| 266: as 260, but its output is a local socket | cannot-tell | has-connection |
+| 446: as 260, but its output is `/dev/null` | cannot-tell | not-enough-known |
 | 267: as 260, but started 5 minutes ago | cannot-tell | too-young |
 | 268: as 260, but it belongs to another user | cannot-tell | not-yours |
 | 269: as 260, but a shell of macOS, so only the process below it names the session | no-longer-used | session-gone-and-idle |
@@ -179,10 +195,11 @@ The words in parentheses and those before the colons are the closed list for `re
 
 Before `process` and `find` print a command, a program title, a folder, an output path or the name or folder of a session, they SHALL replace these with `***`:
 
-- The value after a name that contains `token`, `secret`, `passw`, `passphrase`, `passcode`, `api-key`, `access-key`, `private-key` (each also with `_` or without the hyphen), `credential`, `auth` or `cookie`, or whose last part is `pass`, `pwd` or `pw`, in the forms `name=value`, `name: value` and `--name value`. The value is what a shell takes as one word, quoted and escaped pieces included. After `Authorization` and `Cookie` it goes on to the next option, address or quote.
+- The value after a name that contains `token`, `secret`, `passw`, `passphrase`, `passcode`, `api-key`, `access-key`, `private-key` (each also with `_` or without the hyphen), `credential`, `auth` or `cookie`, or whose last part is `pass`, `pwd` or `pw`, in the forms `name=value`, `name: value` (also with `:=`, `==`, `=>` and with a bracket after the name) and `--name value`. A last part can also follow a small letter as `Pass` or `Pwd`. The words `author` and `tokenizer` do not count. The value is what a shell takes as one word, quoted and escaped pieces included. In a header, after `Authorization:` and `Cookie:`, it goes on to the next option, address or quote, except a quote that follows `=`.
+- A private key in the PEM form.
 - The word after `Bearer`, and the user information in a URL.
-- The value of `-u`, `-U`, `--user` or `--proxy-user` when it contains a colon, that of `-p` for `sshpass`, `docker login`, `podman login`, `mysql` and `mariadb`, and that of `-a` for `redis-cli`.
-- A word that starts with `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `npm_`, `hf_`, `xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-`, `xoxs-`, `AKIA`, `ASIA`, `AIza` or `eyJ`.
+- The value of `-u`, `-U`, `--user` or `--proxy-user` when it contains a colon and is not two numbers, that of `-p` for `sshpass`, `docker login`, `podman login`, `mysql` and `mariadb`, and that of `-a` for `redis-cli`.
+- A word that starts with `sk-`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `glpat-`, `xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-` or `xoxs-`, or with `npm_`, `hf_`, `AKIA`, `ASIA`, `AIza` or `eyJ` and at least eight more letters or digits.
 
 They SHALL do this before a command is cut to 300 characters. For a command that the Bash tool runs, `command` SHALL be `Bash tool: ` and the command itself, without the lines that set up its shell. They SHALL write the home folder as `~`, and `?` for a control character and for a character that is not visible.
 
@@ -211,7 +228,7 @@ Of the environment `process` SHALL keep only the values of `CLAUDE_CODE_SESSION_
 ---
 ### Requirement: suspect-diagnose explains and ends nothing
 
-`plugin/skills/suspect-diagnose/SKILL.md` SHALL instruct `res-diag.sh find` and `res-diag.sh process`, SHALL take the programs from the user or from the `--print` output of mac-resource-monitor, and SHALL name the four verdicts in the words `還在用`, `重複`, `沒有用了` and `看不出來`. It SHALL state that a verdict is never raised to `沒有用了` by the reader of the skill, that `沒有用了` is not consent to end the program, and that the verdict describes one moment. It SHALL say what the user can do for `重複` and for `沒有用了`, and SHALL allow the reader to lower a verdict to `看不出來` but not to raise one. It SHALL NOT contain a command that ends a process. `resource-diagnose/SKILL.md` SHALL name `suspect-diagnose` for a user who asks about particular programs.
+`plugin/skills/suspect-diagnose/SKILL.md` SHALL instruct `res-diag.sh find` and `res-diag.sh process`, SHALL take the programs from the user or from the `--print` output of mac-resource-monitor, and SHALL name the four verdicts in the words `還在用`, `重複`, `沒有用了` and `看不出來`. It SHALL state that a verdict is never raised to `沒有用了` by the reader of the skill, that `沒有用了` is not consent to end the program, and that the verdict describes one moment. It SHALL say what the user can do for `重複` and for `沒有用了`, and SHALL name the kinds of program that the script cannot tell from an unused one, and SHALL allow the reader to lower a verdict to `看不出來` but not to raise one. It SHALL NOT contain a command that ends a process. `resource-diagnose/SKILL.md` SHALL name `suspect-diagnose` for a user who asks about particular programs.
 
 #### Scenario: a program that the tool cannot judge
 
