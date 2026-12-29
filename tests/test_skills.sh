@@ -151,9 +151,11 @@ done
 for t in 'pkill' 'killall' 'launchctl bootout'; do hasnt suspect-diagnose "$t"; done
 grep -qE '(^|[^A-Za-z])kill([^A-Za-z]|$)' "$SK/suspect-diagnose/SKILL.md" && bad 'suspect-diagnose contains the command kill' || ok
 has resource-diagnose 'suspect-diagnose'
-# Every reason that the script can print is explained in the skill.
-for r in $(sed -nE "s/.*return \['[a-z-]+', '([a-z-]+)'\].*/\1/p" plugin/scripts/process.js | sort -u); do
-  has suspect-diagnose "\`$r\`"
+# Every reason that the script can print has its own row in the table of reasons.
+reasons="$(sed -nE "s/.*return \['[a-z-]+', '([a-z-]+)'\].*/\1/p" plugin/scripts/process.js | sort -u)"
+[ "$(printf '%s\n' "$reasons" | wc -l)" -ge 10 ] && ok || bad "the reasons could not be read from process.js"
+for r in $reasons; do
+  eq "suspect-diagnose explains $r" "1" "$(grep -c "^| \`$r\` |" "$SK/suspect-diagnose/SKILL.md")"
 done
 
 # No skill carries a command the knowledge base lists under "never".

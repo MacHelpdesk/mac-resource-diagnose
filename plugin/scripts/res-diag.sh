@@ -326,13 +326,15 @@ process_text() {
 # prints which session it names. The environment holds credentials: only the two names below,
 # with a value made of letters, digits and hyphens, come out. "read" says that there was an
 # environment to look at. ps does not mark where one variable ends, so a name that stands
-# there twice may be part of another value: then nothing is printed.
+# there twice may be part of another value: then nothing is printed, and neither when a value
+# holds something else than those characters.
 marks() {
   LC_ALL=C awk -v pid="$1" '
     function value(name, set,   first) {
-      if (!match(rest, " " name "=" set "+")) return ""
-      first = substr(rest, RSTART + 1, RLENGTH - 1)
-      if (index(substr(rest, RSTART + RLENGTH), " " name "=")) { twice = 1 }
+      if (!index(rest, " " name "=")) return ""
+      if (!match(rest, " " name "=" set "+( |$)")) { unclear = 1; return "" }
+      first = substr(rest, RSTART + 1, RLENGTH - 1); sub(/ $/, "", first)
+      if (index(substr(rest, 1, RSTART - 1) " " substr(rest, RSTART + RLENGTH - 1), " " name "=")) unclear = 1
       return first
     }
     NR == 1 { args = $0; next }
@@ -340,7 +342,7 @@ marks() {
       rest = substr($0, length(args) + 1)
       id = value("CLAUDE_CODE_SESSION_ID", "[A-Za-z0-9-]")
       claude = value("CLAUDE_PID", "[0-9]")
-      if (twice) exit
+      if (unclear) exit
       print pid "\tread"
       if (id != "") print pid "\t" id
       if (claude != "") print pid "\t" claude
@@ -373,10 +375,10 @@ session_marks() {
   done
 }
 
-# open_files PIDS: the folder, the standard output and the program of each process
+# open_files PIDS: the folder, the program and the open files and sockets of each process
 open_files() {
   if [ -n "${RES_DIAG_LSOF:-}" ]; then cat "$RES_DIAG_LSOF" 2>/dev/null; return; fi
-  LC_ALL=C lsof -w -n -P -a -p "$1" -d cwd,1,txt -Fftn 2>/dev/null
+  LC_ALL=C lsof -w -n -P -a -p "$1" -Fftn 2>/dev/null
   return 0
 }
 
@@ -390,18 +392,17 @@ find_processes() { # NAME
   rows > "$TMPD/paths"
   # A list read from a file does not contain this script.
   [ -z "${RES_DIAG_PROC:-}" ] || self=0
-  osascript -l JavaScript "$PROCESSJS" find "$TMPD" "$1" "$self"
+  osascript -l JavaScript "$PROCESSJS" find "$TMPD" "$1" "$self" "${RES_DIAG_HOME:-$HOME}"
 }
 
 process_report() { # PID...
-  local wait="${RES_DIAG_WAIT:-5}" list
-  list="$(printf '%s,' "$@")"; list="${list%,}"
+  local wait="${RES_DIAG_WAIT:-5}"
   tmpdir
   process_text "${RES_DIAG_PROC:-}" > "$TMPD/first"
   [ -s "$TMPD/first" ] || { no_process_list; return 5; }
   rows > "$TMPD/paths"
   session_marks "$TMPD/first" "$@" > "$TMPD/environ"
-  open_files "$list" > "$TMPD/lsof"
+  open_files "$(osascript -l JavaScript "$PROCESSJS" related "$TMPD" "$@")" > "$TMPD/lsof"
   launchctl_text > "$TMPD/launchctl"
   agent_pids > "$TMPD/agents"
   sleep "$wait"

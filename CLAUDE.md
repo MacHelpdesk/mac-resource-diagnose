@@ -43,11 +43,11 @@ MacHelpdesk 系列的資源診斷工具。整個系列共用的規則（公開 r
 - `probe` 與 `match` 的參數是嚴格的：文件寫的寫法以外一律結束碼 64、不印東西，空字串也算。新增參數時用「有沒有給」與「給的值」兩個變數分開記，不要用空字串代表沒有給。
 - skill 的文字有三條測試依字面檢查的規則：沒有對到條目不寫成正常（不出現「正常範圍」）；個人條目的指令只給使用者看、不照字串執行（不出現「同意才執行」）；`*-fix` 動手之前重新認出目標。改寫 skill 時保留這些句子，或同時改 `docs/spectra/specs/skill-boundaries/spec.md` 與測試。
 - `res-diag.sh` 沒有子命令時印的用法，是檔頭註解到第二個空註解行為止。在子命令清單中間不要加空的 `#` 行。
-- `process` 的判斷規則在 `plugin/scripts/process.js` 的 `verdictOf`，不寫在 skill 裡，才測得到。改規則時保留兩件事：讀不到的事實不會讓程式被判成 `no-longer-used`；不明確的一律 `cannot-tell`。判錯成「沒有用了」的代價是使用者結束一個還在跑的工作。新增 `reason` 時，`suspect-diagnose` 的表要同時有那一列（測試會比對）。
+- `process` 的判斷規則在 `plugin/scripts/process.js` 的 `verdictOf`，不寫在 skill 裡，才測得到。改規則時保留兩件事：讀不到的事實不會讓程式被判成 `no-longer-used`；不明確的一律 `cannot-tell`。每一項證據有三種值（有、沒有、讀不到），看的是它和底下所有的程式，不只它自己。判錯成「沒有用了」的代價是使用者結束一個還在跑的工作。新增 `reason` 時，`suspect-diagnose` 的表要同時有那一列（測試會比對）。
 - `ps -E` 會印出整個環境，裡面有憑證。只有 `session_mark` 可以用它：輸出直接進 `marks` 的 `awk`，只留 `CLAUDE_CODE_SESSION_ID` 與 `CLAUDE_PID` 兩個值。不要把 `ps -E` 的輸出寫進檔案、變數或測試訊息。
 - `ps -p` 一次只給一個 pid：給一串時要好幾秒（實測 18 個要 10 秒，逐一查 0.1 秒）。
 - 程式的路徑取自 `lsof` 的第一個 `txt`，`ps` 的 `comm` 是程式自己取的名字，不一定是路徑。
-- `~/.claude/sessions/<pid>.json` 的 `procStart` 是 UTC，所以 `process_text` 用 `TZ=UTC0`。工作階段的紀錄與環境變數名稱不是公開的介面，讀不到或對不上時結果要是 `unknown`，不是「工作階段不在」。同一個資料夾裡還有 `.key` 檔，不要讀。
+- `~/.claude/sessions/<pid>.json` 的 `procStart` 是 UTC，所以 `process_text` 用 `TZ=UTC0`。工作階段的紀錄與環境變數名稱不是公開的介面，讀不懂、時間只差一點或整點、或一筆都對不上時，結果要是 `unknown`，不是「工作階段不在」（同一個編號換了別的程序，時間差很多，才算不在）。同一個資料夾裡還有 `.key` 檔，不要讀。
 - 系統輸入都有 `RES_DIAG_*` 覆寫（程序清單、核心數、負載、記憶體壓力、可用記憶體、swap、`launchctl list`、三個 launchd 目錄、兩次程序讀取、環境、`lsof`、`~/.claude`、家目錄、使用者編號、現在的時間、`/System/Library` 的兩個 launchd 目錄、登入項目），測試只用 `tests/fixtures/` 的合成資料。新增訊號時同時加 fixture 與測試。
 - 不解析會跟著系統語言改變的輸出：數字來自 `sysctl -n` 與 `LC_ALL=C ps`，launchd 項目來自 plist（`plutil -extract … raw`）。不要改用 `top`、`vm_stat`、`memory_pressure` 的文字輸出。
 - 條目的文字欄位不接受控制字元（`kb.js` 的 `isEntryText`，只在 `checkProblems` 裡用）：換行或 tab 會讓 `match` 多出一行或一欄。它只套用在規格列的欄位（title、cause、symptoms、confirm，以及 fix 的 action、command、side_effects、verify）；id、`not_fixes`、訊號的說明與 `never` 清單仍用 `isText`，不要把兩者合併，否則原本合法的個人檔案會整份被略過。條目新增會印出來的欄位時，用 `isEntryText` 檢查。

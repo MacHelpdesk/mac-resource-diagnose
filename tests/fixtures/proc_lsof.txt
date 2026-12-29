@@ -136,8 +136,8 @@ fcwd
 tDIR
 n/home-folder/work/project
 f1
-tunix
-n->0x1
+tREG
+n@TMP@/3h.log
 p270
 fcwd
 tDIR

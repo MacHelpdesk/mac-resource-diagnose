@@ -2,7 +2,8 @@
 // Used by res-diag.sh find and res-diag.sh process, which collect the input files.
 //
 // Runs under the JavaScript engine that ships with macOS:
-//   osascript -l JavaScript process.js find DIR NAME SELF
+//   osascript -l JavaScript process.js find DIR NAME SELF HOME
+//   osascript -l JavaScript process.js related DIR PID...   the pids whose files to read
 //   osascript -l JavaScript process.js process DIR UID NOW WINDOW HOME CLAUDE_DIR PID...
 //
 // DIR holds what res-diag.sh read:
@@ -10,14 +11,15 @@
 //   paths           pid, ppid, cpu, rss, path of the program; tab separated
 //   environ         pid TAB "read" when the environment could be read, and
 //                   pid TAB NAME=value for the two names this script uses
-//   lsof            folder, standard output and program, in the field format of lsof
+//   lsof            the open files of the related pids, in the field format of lsof
 //   launchctl       launchctl list;   agents   pids started from ~/Library/LaunchAgents
 // SELF is the pid of the calling script, or 0. WINDOW is the number of seconds between
 // the two readings, or 0 to take it from the times the two files were written.
 //
 // The verdict rules are in verdictOf. Two things hold for all of them: a fact that could
 // not be read never makes a program "no longer used", and everything that is not clearly
-// one of the first three verdicts is "cannot-tell".
+// one of the first three verdicts is "cannot-tell". So a fact has three values: yes, no and
+// not known (null).
 //
 // Nothing here writes a file, ends a process or sends an Apple event.
 
@@ -29,7 +31,11 @@ var OLD_S = 600;        // how long a program or its output must be quiet or run
 var TWIN_S = 60;        // two copies started this close together were started as one act
 var BUSY_PCT = 1;       // of one core, with everything below it
 var COMMAND_CHARS = 300;
-var INTERPRETER = /^(sh|bash|zsh|dash|ksh|fish|env|exec|nohup|python[0-9.]*|node|ruby|perl|osascript|uv|uvx|npx|bun|deno)$/i;
+var LOOKED_AT = 4000;   // how much of a command is searched for credentials before that
+var RELATED_MAX = 200;   // how many processes have their files read; the rest are not known
+var BELOW_SHOWN = 5;
+var INTERPRETER = /^(sh|bash|zsh|dash|ksh|fish|env|exec|nohup|cd|run|python[0-9.]*|node|ruby|perl|osascript|uv|uvx|npx|bun|deno)$/i;
+var SCRIPT = /\/|\.(py|js|mjs|cjs|ts|sh|bash|zsh|rb|pl|swift|R)$/;
 
 // ---------------------------------------------------------------- reading
 
@@ -57,6 +63,8 @@ function listing(dir) { // names in a folder, or null when it cannot be read
   var names = $.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(dir, null);
   return names.isNil() ? null : ObjC.unwrap(names).map(function (n) { return ObjC.unwrap(n); });
 }
+
+function exists(path) { return $.NSFileManager.defaultManager.fileExistsAtPath(path); }
 
 function modified(path) { // seconds since 1970, or null
   var a = $.NSFileManager.defaultManager.attributesOfItemAtPathError(path, null);
@@ -142,16 +150,27 @@ function unescapeName(text) {
   try { return decodeURIComponent(escape(bytes)); } catch (e) { return text; }
 }
 
-// The first txt entry is the program itself; the later ones are what it loaded.
-function readFiles(path) { // pid → { cwd, out, program: {type, name} }
-  var found = {}, pid = null, slot = null;
+// pid → { cwd, out, program: {type, name}, network }. The first txt entry is the program
+// itself; the later ones are what it loaded. network: an internet socket, or a socket with a
+// name in the file system, so that another program can be using this one.
+function readFiles(path) {
+  var found = {}, p = null, slot = null, type = '';
   lines(path).forEach(function (line) {
     var key = line[0], value = line.slice(1);
-    if (key === 'p') { pid = value; slot = null; found[pid] = {}; }
-    else if (pid === null) { return; }
-    else if (key === 'f') { slot = { cwd: 'cwd', '1': 'out', txt: 'program' }[value] || null; if (slot && found[pid][slot]) { slot = null; } if (slot) { found[pid][slot] = {}; } }
-    else if (slot && key === 't') { found[pid][slot].type = value; }
-    else if (slot && key === 'n') { found[pid][slot].name = unescapeName(value); }
+    if (key === 'p') { p = found[value] = { network: false }; slot = null; return; }
+    if (p === null) { return; }
+    if (key === 'f') {
+      slot = { cwd: 'cwd', '1': 'out', txt: 'program' }[value] || null;
+      if (slot && p[slot]) { slot = null; }
+      if (slot) { p[slot] = {}; }
+    } else if (key === 't') {
+      type = value;
+      if (slot) { p[slot].type = value; }
+      if (value === 'IPv4' || value === 'IPv6') { p.network = true; }
+    } else if (key === 'n') {
+      if (slot) { p[slot].name = unescapeName(value); }
+      if (type === 'unix' && value[0] === '/') { p.network = true; }
+    }
   });
   return found;
 }
@@ -171,25 +190,39 @@ function readEnviron(path) { // pid → { read, id, claude }
 // ---------------------------------------------------------------- sessions and hooks
 
 // The records of Claude Code sessions. running: pid → record, only when a process with
-// that pid runs and started at the recorded time. unsure: a record could not be compared,
-// so a session that is not in running may still be running.
-function readSessions(claudeDir, processes) {
+// that pid runs and started at the recorded time. unsure: something here could not be
+// understood, so a session that is not in running may still be running.
+function readSessions(claudeDir, processes, later) {
   var names = listing(claudeDir + '/sessions');
   if (names === null) { return null; }
   var sessions = { running: {}, unsure: false };
-  names.forEach(function (name) {
+  names.filter(function (name) { return /\.json$/.test(name); }).forEach(function (name) {
     var m = /^(\d+)\.json$/.exec(name);
-    var p = m && processes[m[1]];
+    if (!m) { sessions.unsure = true; return; }
+    // A session can start while this is measured: then only the second reading has it.
+    var p = processes[m[1]] || later[m[1]];
     if (!p) { return; }
     var record = readJSON(claudeDir + '/sessions/' + name);
     var start = record && record.procStart ? utc(record.procStart) : null;
-    if (start === null || p.start === null) { sessions.unsure = true; return; }
+    if (start === null || p.start === null || typeof record.sessionId !== 'string') { sessions.unsure = true; return; }
     if (start === p.start) { sessions.running[p.pid] = record; return; }
-    // Off by whole quarters of an hour, within a day: the same start in another time zone.
+    // A minute off is not another process, and whole quarters of an hour within a day are
+    // the same start in another time zone.
     var off = Math.abs(start - p.start);
-    if (off % 900 === 0 && off <= 14 * 3600) { sessions.unsure = true; }
+    if (off <= 60 || (off % 900 === 0 && off <= 14 * 3600)) { sessions.unsure = true; }
   });
+  // This tool is run from a session. Not one record that fits means the records changed.
+  if (Object.keys(sessions.running).length === 0) { sessions.unsure = true; }
   return sessions;
+}
+
+// A background session can be waiting without a process of its own.
+function waitingJob(claudeDir, id) {
+  return (listing(claudeDir + '/jobs') || []).some(function (name) {
+    var path = claudeDir + '/jobs/' + name + '/state.json', job = readJSON(path);
+    if (job === null) { return false; }
+    return (job.sessionId === id || job.resumeSessionId === id) && !/^(done|stopped|failed)$/.test(job.state);
+  });
 }
 
 // session: running, not-running, none or unknown. record is the session record, when there
@@ -220,89 +253,144 @@ function sessionOf(pid, world) {
   }
   // The session may have taken another id since. Its process is the one that is older than
   // this one: a process that got the pid later is younger.
-  var claude = world.processes[e.claude], self = world.processes[pid];
+  var claude = world.processes[e.claude] || world.later[e.claude], self = world.processes[pid];
   if (claude && claude.start !== null && self.start !== null && claude.start <= self.start) {
     return { state: 'running', record: (sessions && sessions.running[e.claude]) || null };
   }
-  if (!sessions || sessions.unsure) { return { state: UNKNOWN }; }
+  if (!sessions || sessions.unsure || !e.id || waitingJob(world.claudeDir, e.id)) { return { state: UNKNOWN }; }
   return { state: 'not-running' };
 }
 
 function base(path) { return path.replace(/^.*\//, ''); }
 
 // The names of the programs that a command line starts, interpreters left out: the first
-// word that is not an option, and every word that is a path.
+// word that is not an option, and every word that is a path or a script.
 function programNames(command) {
   var first = true, names = [];
   command.split(/[\s"'`;|&()<>=]+/).forEach(function (word) {
     var name = base(word);
     if (word === '' || word[0] === '-' || name === '' || INTERPRETER.test(name)) { return; }
-    if (first || word.indexOf('/') >= 0) { names.push(name); }
+    if (first || SCRIPT.test(word)) { names.push({ name: name, script: SCRIPT.test(word) }); }
     first = false;
   });
   return names;
 }
 
-function hookNames(claudeDir, folders) {
-  var files = [claudeDir + '/settings.json', claudeDir + '/settings.local.json'];
-  folders.forEach(function (f) {
-    files.push(f + '/.claude/settings.json', f + '/.claude/settings.local.json');
+// names: the programs that the hook configuration starts. sure: every file that is there
+// could be understood; if not, a program that is not in names may still be a hook.
+function readHooks(claudeDir, folders) {
+  var hooks = { names: {}, sure: true };
+  function walk(node) {
+    if (!node || typeof node !== 'object') { return; }
+    if (typeof node.command === 'string') {
+      var args = Array.isArray(node.args) ? ' ' + node.args.join(' ') : '';
+      programNames(node.command + args).forEach(function (n) { hooks.names[n.name] = true; });
+    }
+    Object.keys(node).forEach(function (k) { walk(node[k]); });
+  }
+  function read(path, root) {
+    if (!exists(path)) { return; }
+    var j = readJSON(path);
+    if (j === null) { hooks.sure = false; return; }
+    try {
+      // A plugin manifest may name files instead of holding the hooks.
+      [].concat(j.hooks || []).forEach(function (h) {
+        if (typeof h === 'string') { if (root) { read(root + '/' + h, null); } } else { walk(h); }
+      });
+    } catch (e) { hooks.sure = false; }
+  }
+  [claudeDir].concat(folders.map(function (f) { return f + '/.claude'; })).forEach(function (d) {
+    read(d + '/settings.json', null);
+    read(d + '/settings.local.json', null);
   });
   var cache = claudeDir + '/plugins/cache';
   (listing(cache) || []).forEach(function (market) {
     (listing(cache + '/' + market) || []).forEach(function (plugin) {
       (listing(cache + '/' + market + '/' + plugin) || []).forEach(function (version) {
-        files.push([cache, market, plugin, version, 'hooks/hooks.json'].join('/'));
+        var root = [cache, market, plugin, version].join('/');
+        read(root + '/hooks/hooks.json', null);
+        read(root + '/.claude-plugin/plugin.json', root);
       });
     });
   });
-  var names = {};
-  function walk(node) {
-    if (!node || typeof node !== 'object') { return; }
-    if (typeof node.command === 'string') {
-      var args = Array.isArray(node.args) ? ' ' + node.args.join(' ') : '';
-      programNames(node.command + args).forEach(function (n) { names[n] = true; });
-    }
-    Object.keys(node).forEach(function (k) { walk(node[k]); });
-  }
-  files.forEach(function (f) { var j = readJSON(f); if (j) { walk(j.hooks); } });
-  return names;
+  return hooks;
 }
 
 // The name a program goes by: its own, or for an interpreter that of the script it runs.
 function scriptName(name, args) {
   if (!INTERPRETER.test(name)) { return name; }
-  return programNames(args.replace(/^\S+\s*/, ''))[0] || name;
+  var names = programNames(args.replace(/^\S+\s*/, ''));
+  var script = names.filter(function (n) { return n.script; })[0] || names[0];
+  return script ? script.name : name;
 }
 
 // ---------------------------------------------------------------- what is printed
 
+// Control characters, and characters that a person does not see but a model may read.
 function printable(text) {
-  return text.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '?');
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, '?')
+    .replace(/\udb40[\udc00-\udfff]/g, '?');
 }
 
 function tilde(text, home) {
   if (!home || home === '/') { return text; }
   var escaped = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return text.replace(new RegExp(escaped + '(?=$|[/\\s"\':,;)])', 'g'), '~');
+  return text.replace(new RegExp(escaped + '(?![A-Za-z0-9._-])', 'g'), '~');
 }
 
-// Best effort: a credential without a telling name or prefix is not recognised.
-function hide(command) {
-  var name = '[A-Za-z0-9_.-]{0,64}(?:token|secret|passw|api[-_]?key|credential|auth)[A-Za-z0-9_.-]{0,64}';
-  var value = '(?:(?:Bearer|Basic|Token)\\s+\\S+|"[^"]*"|\'[^\']*\'|\\S+)';
-  return command
-    .replace(/:\/\/[^\s\/]{1,512}@/g, '://***@')
-    .replace(new RegExp('(' + name + '["\']?(?:=|:\\s*))' + value, 'gi'), '$1***')
-    .replace(new RegExp('((?:^|\\s)--?' + name + '\\s+)(?!--)' + value, 'gi'), '$1***')
-    .replace(/\b(Bearer)\s+\S+/gi, '$1 ***')
-    .replace(/((?:^|\s)(?:-u|--user)(?:\s+|=)?)[^\s:]*:\S*/g, '$1***')
-    .replace(/(^|[\s=:"'\/,])(?:sk-|ghp_|gho_|github_pat_|xoxb-|xoxp-|AKIA|eyJ)[^\s"']*/g, '$1***');
+// Best effort: a credential without a telling name or prefix is not recognised, and ps does
+// not show where an argument with a space in it ends.
+//
+// VALUE is what a shell takes as one word: quoted, escaped and bare pieces next to each
+// other. A quote that is not closed counts as a bare character.
+var VALUE = '(?:\\[[^\\]]{0,2000}\\]|"(?:\\\\.|[^"\\\\])*"|\'[^\']*\'|\\\\.|[^\\s"\'\\\\]|["\'\\\\])+';
+var SCHEME = '(?:(?:Bearer|Basic|Token|Digest|ApiKey|Negotiate|OAuth)\\s+)?';
+var LONG = '[A-Za-z0-9_.-]{0,64}(?:token|secret|passw|passphrase|passcode|api[-_]?key|access[-_]?key|private[-_]?key|credential|auth|cookie)[A-Za-z0-9_.-]{0,64}';
+var SHORT = '(?:pass|pwd|pw)[0-9]{0,3}';
+var IS = '(?:\\\\?["\'])?\\s*[=:]\\s*';
+var RULES = [
+  [new RegExp('(://)[^\\s"\']{1,512}@', 'g'), '$1***@'],
+  // A header value goes on to the next option, address or closing quote.
+  [new RegExp('((?:authorization|cookie)' + IS + ')(?:(?!\\s-{1,2}[A-Za-z]|\\shttps?:|["\']).)+', 'gi'), '$1***'],
+  [new RegExp('(' + LONG + IS + ')' + SCHEME + VALUE, 'gi'), '$1***'],
+  [new RegExp('((?:^|[^A-Za-z0-9])' + SHORT + IS + ')' + VALUE, 'gi'), '$1***'],
+  [new RegExp('((?:^|[\\s"\'])--?(?:' + LONG + '|(?:[A-Za-z0-9_.-]{0,63}[_.-])?' + SHORT + ')\\s+)(?!--[a-z][a-z-]*(?:[\\s=]|$))' + SCHEME + VALUE, 'gi'), '$1***'],
+  [new RegExp('(\\bBearer\\s+)' + VALUE, 'gi'), '$1***'],
+  [new RegExp('((?:^|\\s)(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\\s+|=)?)(' + VALUE + ')', 'g'),
+    function (all, option, value) { return value.indexOf(':') >= 0 ? option + '***' : all; }],
+  [new RegExp('(\\b(?:sshpass|(?:docker|podman)\\s+login)\\b.*?\\s-p\\s*)' + VALUE, 'g'), '$1***'],
+  [/(\b(?:mysql|mariadb)\w*\b.*?\s-p)[^\s]+/g, '$1***'],
+  [new RegExp('(\\bredis-cli\\b.*?\\s-a\\s*)' + VALUE, 'g'), '$1***'],
+  [/(^|[^A-Za-z0-9_-])(?:sk-|gh[opusr]_|github_pat_|glpat-|npm_|hf_|xox[abeprs]-|AKIA|ASIA|AIza|eyJ)[^\s"'\\]*/g, '$1***']
+];
+function hide(text) {
+  return RULES.reduce(function (t, rule) { return t.replace(rule[0], rule[1]); }, text);
 }
+
+function shown(text, home) { return printable(tilde(hide(text), home)); }
+
+// The name to print for a program: the last part of its path. A program can give itself
+// another name, with its arguments in it; that one is not a path and is printed whole.
+function programName(path) { return path ? (path[0] === '/' ? base(path) : path) : null; }
+
+// A command of the Bash tool stands in the eval of a long line that sets the shell up.
+function toolCommand(args) {
+  var at = args.indexOf(' eval ');
+  if (!isBashTool(args) || at < 0) { return null; }
+  return args.slice(at + 6)
+    .replace(/\s*(?:<\s*\/dev\/null\s*)?&&\s*pwd -P >\|[^|]*$/, '')
+    .replace(/'"'"'|'\\''/g, "'")
+    .replace(/^'|'$/g, '');
+}
+function isBashTool(args) { return args.indexOf('shell-snapshots/snapshot-') >= 0; }
 
 function shownCommand(args, home) {
-  // The long tail is dropped first, so a very long command costs little to go through.
-  var text = printable(tilde(hide(args.slice(0, 20000)), home));
+  var tool = toolCommand(args);
+  // The long tail is dropped first, so a very long command costs little to go through. ps
+  // writes a line break as \012 and a tab as \011.
+  var text = (tool === null ? args : tool).slice(0, LOOKED_AT).replace(/\\01[125]/g, ' ');
+  text = (tool === null ? '' : 'Bash tool: ') + shown(text, home);
   return text.length > COMMAND_CHARS ? text.slice(0, COMMAND_CHARS) + '…' : text;
 }
 
@@ -316,30 +404,61 @@ function kindOf(path, isAgent) {
   return app >= 0 && (framework < 0 || app < framework) ? 'app' : 'other';
 }
 
-// CPU time that a process and everything below it used between the readings, in percent of
-// one core. A process that started in between counts with all of its time.
-function cpuBetween(pid, world) {
-  var used = 0;
-  [pid].concat(descendants(world.childrenLater, pid)).forEach(function (p) {
-    var later = world.later[p], before = world.processes[p];
-    if (!later) { return; }
-    used += later.cpu - (before && before.start === later.start ? before.cpu : 0);
+// The process and everything below it, in both readings. used: CPU time between them, those
+// that ended up elsewhere or started in between included. changed: a program below started,
+// ended or moved away, so something is going on even if it used little.
+function between(pid, world) {
+  var before = [pid].concat(descendants(world.children, pid));
+  var after = [pid].concat(descendants(world.childrenLater, pid));
+  var used = 0, changed = false, seen = {};
+  function same(p) { return world.processes[p] && world.later[p] && world.processes[p].start === world.later[p].start; }
+  before.forEach(function (p) {
+    seen[p] = true;
+    if (!same(p)) { changed = true; return; }
+    if (after.indexOf(p) < 0) { changed = true; }
+    used += world.later[p].cpu - world.processes[p].cpu;
   });
-  return world.window > 0 ? Math.max(0, Math.round(100 * used / world.window)) : null;
+  after.forEach(function (p) {
+    if (seen[p] && same(p)) { return; }
+    changed = true;
+    used += world.later[p].cpu - (same(p) ? world.processes[p].cpu : 0);
+  });
+  return { pct: world.window > 0 ? Math.max(0, Math.round(100 * used / world.window)) : null, changed: changed };
+}
+
+// What the process and everything below it have open. age: seconds since one of them wrote
+// its output file, or null. allFiles: every one of them writes to a file. network: null when
+// the files of one of them could not be read.
+function openOf(pids, world) {
+  var ages = [], network = false, unread = false;
+  pids.forEach(function (p) {
+    var open = world.files[p], out = (open && open.out) || {};
+    if (!open) { unread = true; return; }
+    if (open.network) { network = true; }
+    var time = out.type === 'REG' ? modified(out.name) : null;
+    if (time !== null) { ages.push(Math.max(0, Math.floor(world.now - time))); }
+  });
+  return { age: ages.length > 0 ? Math.min.apply(null, ages) : null,
+           allFiles: ages.length === pids.length,
+           network: network ? true : unread ? null : false };
+}
+
+function twinsOf(p, processes, later) { // same parent, same command, still there
+  return Object.keys(processes).map(function (k) { return processes[k]; }).filter(function (q) {
+    return q.ppid === p.ppid && q.args === p.args && (!later || (later[q.pid] && later[q.pid].start === q.start));
+  });
 }
 
 function factsOf(pid, world) {
   var p = world.processes[pid], open = world.files[pid] || {};
   // ps prints the name a program gives itself, which need not be its path.
   var path = (open.program && open.program.name) || world.paths[pid];
-  var session = sessionOf(pid, world), record = session.record;
-  var name = path ? base(path) : UNKNOWN;
-  var output = open.out || {}, outputTime = output.type === 'REG' ? modified(output.name) : null;
-  var parentSession = world.sessions && world.sessions.running[p.ppid];
-  var twins = Object.keys(world.processes).map(function (k) { return world.processes[k]; })
-    .filter(function (q) { return q.ppid === p.ppid && q.args === p.args; });
+  var session = sessionOf(pid, world), name = programName(path) || UNKNOWN;
+  var output = open.out || {}, below = descendants(world.children, pid);
+  var hook = !!world.hooks.names[scriptName(name, p.args)];
+  function folder(q) { var o = world.files[q]; return (o && o.cwd && o.cwd.name) || null; }
   return {
-    pid: pid, name: name, path: path, args: p.args,
+    pid: pid, name: name, args: p.args,
     kind: kindOf(path, world.agents[pid]),
     own: p.uid === world.uid,
     start: p.start,
@@ -348,46 +467,50 @@ function factsOf(pid, world) {
     pgid: p.pgid,
     leads: p.stat.indexOf('s') >= 0,
     launchd: world.launchd === null ? null : !!world.launchd[pid],
-    folder: open.cwd && open.cwd.name,
-    session: session.state, record: record,
-    fromSession: !!parentSession,
-    below: descendants(world.children, pid).length,
-    cpu: cpuBetween(pid, world),
+    folder: folder(pid),
+    session: session.state, record: session.record,
+    fromSession: !!(world.sessions && world.sessions.running[p.ppid]),
+    below: below,
+    work: between(pid, world),
     output: output.name && output.name[0] === '/' ? output.name : output.type,
-    outputAge: outputTime === null ? null : Math.max(0, Math.floor(world.now - outputTime)),
-    twins: twins,
-    hook: !!world.hooks[scriptName(name, p.args)],
-    bashTool: p.args.indexOf('shell-snapshots/snapshot-') >= 0
+    open: openOf([pid].concat(below), world),
+    twins: twinsOf(p, world.processes, world.later),
+    folderOf: folder,
+    hook: hook ? true : world.hooks.sure ? false : null,
+    bashTool: isBashTool(p.args)
   };
 }
 
 function verdictOf(f) {
-  var twin = f.start !== null && f.age >= OLD_S && f.twins.some(function (q) {
+  var twin = f.start !== null && f.age >= OLD_S && f.folder !== null && f.twins.some(function (q) {
     return q.pid !== f.pid && q.start !== null && Math.abs(q.start - f.start) <= TWIN_S &&
-      f.age + (f.start - q.start) >= OLD_S;
+      f.age + (f.start - q.start) >= OLD_S && f.folderOf(q.pid) === f.folder;
   });
-  if (f.fromSession && twin && !f.hook && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
+  if (f.fromSession && twin && f.hook === false && !f.bashTool) { return ['duplicate', 'same-command-twice']; }
 
-  var busy = f.cpu !== null && f.cpu >= BUSY_PCT;
-  var wrote = f.outputAge !== null && f.outputAge < OLD_S;
-  // A process that leads a terminal session and has no parent made itself a daemon.
-  var stays = f.kind === 'app' || f.kind === 'agent' || f.launchd || (f.leads && f.ppid === 1);
+  var busy = f.work.pct !== null && f.work.pct >= BUSY_PCT;
+  var wrote = f.open.age !== null && f.open.age < OLD_S;
   if (f.session === 'running') {
     if (busy) { return ['in-use', 'using-cpu']; }
+    if (f.work.changed) { return ['in-use', 'below-changed']; }
     if (wrote) { return ['in-use', 'output-changed']; }
     if (f.fromSession && f.hook) { return ['in-use', 'waiting-hook']; }
-    if (stays) { return ['cannot-tell', 'stays-by-design']; }
-    return ['cannot-tell', 'idle-in-running-session'];
   }
   // From here on every line is a reason not to call it unused, until none is left.
   if (!f.own) { return ['cannot-tell', 'not-yours']; }
+  // A process that leads a terminal session and has no parent made itself a daemon.
+  if (f.kind === 'app' || f.launchd || (f.leads && f.ppid === 1)) {
+    return ['cannot-tell', 'stays-by-design'];
+  }
+  if (f.session === 'running') { return ['cannot-tell', 'idle-in-running-session']; }
   if (f.session === 'none') { return ['cannot-tell', 'no-session-known']; }
   if (f.session !== 'not-running') { return ['cannot-tell', 'not-enough-known']; }
-  if (stays) { return ['cannot-tell', 'stays-by-design']; }
-  if (busy || wrote) { return ['cannot-tell', 'working-without-session']; }
+  if (busy || f.work.changed || wrote) { return ['cannot-tell', 'working-without-session']; }
   if (f.ppid !== 1) { return ['cannot-tell', 'parent-still-running']; }
   if (f.age !== null && f.age < OLD_S) { return ['cannot-tell', 'too-young']; }
-  if (f.age === null || f.cpu === null || f.outputAge === null || f.launchd === null || f.kind === UNKNOWN) {
+  if (f.open.network) { return ['cannot-tell', 'has-connection']; }
+  if (f.age === null || f.work.pct === null || !f.open.allFiles || f.launchd === null ||
+      f.kind === UNKNOWN) {
     return ['cannot-tell', 'not-enough-known'];
   }
   return ['no-longer-used', 'session-gone-and-idle'];
@@ -398,10 +521,12 @@ function block(pid, world) {
   if (!before || !later || before.start !== later.start) { return ['pid=' + pid, 'found=no']; }
   var f = factsOf(pid, world), v = verdictOf(f), record = f.record || {};
   function text(value) {
-    return typeof value === 'string' && value !== '' ? printable(tilde(value, world.home)) : UNKNOWN;
+    return typeof value === 'string' && value !== '' ? shown(value, world.home) : UNKNOWN;
   }
   function number(value) { return value === null ? UNKNOWN : String(value); }
-  var parentPath = world.paths[f.ppid];
+  function known(value) { return value === null ? UNKNOWN : value ? 'yes' : 'no'; }
+  function named(p) { return p + ' ' + text(programName(world.paths[p])); }
+  var list = f.below.slice(0, BELOW_SHOWN).map(named).join(', ') + (f.below.length > BELOW_SHOWN ? ', …' : '');
   return [
     'pid=' + pid,
     'found=yes',
@@ -410,7 +535,7 @@ function block(pid, world) {
     'own=' + (f.own ? 'yes' : 'no'),
     'started=' + (f.start === null ? UNKNOWN : localTime(f.start)),
     'age_s=' + number(f.age),
-    'parent=' + f.ppid + ' ' + (parentPath ? text(base(parentPath)) : UNKNOWN),
+    'parent=' + named(f.ppid),
     'group_leader=' + (f.pgid === pid ? 'self' : world.processes[f.pgid] ? f.pgid : 'gone'),
     'folder=' + text(f.folder),
     'command=' + (f.args === '' ? UNKNOWN : shownCommand(f.args, world.home)),
@@ -418,12 +543,16 @@ function block(pid, world) {
     'session_folder=' + text(record.cwd),
     'session_name=' + text(record.name),
     'session_status=' + text(record.status),
-    'below=' + f.below,
-    'cpu_pct=' + number(f.cpu),
+    'below=' + f.below.length,
+    'below_list=' + (list || 'none'),
+    'below_changed=' + (f.work.changed ? 'yes' : 'no'),
+    'cpu_pct=' + number(f.work.pct),
     'output=' + text(f.output),
-    'output_age_s=' + number(f.outputAge),
+    'output_age_s=' + number(f.open.age),
+    'connection=' + known(f.open.network),
     'same_command=' + f.twins.length,
-    'hook_name=' + (f.hook ? 'yes' : 'no'),
+    'hook_name=' + known(f.hook),
+    'launchd=' + known(f.launchd),
     'verdict=' + v[0],
     'reason=' + v[1]
   ];
@@ -431,7 +560,7 @@ function block(pid, world) {
 
 // ---------------------------------------------------------------- commands
 
-function find(dir, name, self) {
+function find(dir, name, self, home) {
   var processes = readProcesses(dir + '/first'), paths = readPaths(dir + '/paths');
   if (Object.keys(processes).length === 0) { $.exit(5); }
   var skip = {};
@@ -447,14 +576,27 @@ function find(dir, name, self) {
   out(found.map(function (pid) {
     var p = processes[pid];
     return [pid, p.ppid, p.start === null ? UNKNOWN : localTime(p.start),
-            paths[pid] ? printable(base(paths[pid])) : UNKNOWN].join('\t');
+            shown(programName(paths[pid]) || UNKNOWN, home)].join('\t');
   }).join('\n'));
+}
+
+// The pids whose open files matter for these: themselves, what is below them, and the other
+// copies of the same command.
+function related(dir, pids) {
+  var processes = readProcesses(dir + '/first'), children = childrenOf(processes), all = [];
+  function add(p) { if (all.indexOf(p) < 0) { all.push(p); } }
+  pids.forEach(add);
+  pids.filter(function (p) { return processes[p]; }).forEach(function (p) {
+    descendants(children, p).forEach(add);
+    if (processes[p].ppid !== 1) { twinsOf(processes[p], processes, null).forEach(function (q) { add(q.pid); }); }
+  });
+  out(all.slice(0, RELATED_MAX).join(','));
 }
 
 function report(dir, uid, now, window, home, claudeDir, pids) {
   var processes = readProcesses(dir + '/first'), later = readProcesses(dir + '/second');
   if (Object.keys(processes).length === 0 || Object.keys(later).length === 0) { $.exit(5); }
-  var sessions = readSessions(claudeDir, processes);
+  var sessions = readSessions(claudeDir, processes, later);
   var launchd = {}, agents = {}, launchctl = lines(dir + '/launchctl');
   launchctl.forEach(function (l) { var p = l.split('\t')[0]; if (/^\d+$/.test(p)) { launchd[p] = true; } });
   lines(dir + '/agents').forEach(function (p) { agents[p] = true; });
@@ -466,7 +608,7 @@ function report(dir, uid, now, window, home, claudeDir, pids) {
     paths: readPaths(dir + '/paths'), environ: readEnviron(dir + '/environ'),
     files: readFiles(dir + '/lsof'),
     launchd: launchctl.length === 0 ? null : launchd, agents: agents,
-    sessions: sessions, hooks: hookNames(claudeDir, folders),
+    sessions: sessions, hooks: readHooks(claudeDir, folders), claudeDir: claudeDir,
     uid: uid, now: now, home: home,
     window: window > 0 ? window : modified(dir + '/second') - modified(dir + '/first')
   };
@@ -474,7 +616,8 @@ function report(dir, uid, now, window, home, claudeDir, pids) {
 }
 
 function run(argv) {
-  if (argv[0] === 'find') { find(argv[1], argv[2], +argv[3]); return; }
+  if (argv[0] === 'find') { find(argv[1], argv[2], +argv[3], argv[4]); return; }
+  if (argv[0] === 'related') { related(argv[1], argv.slice(2).map(Number)); return; }
   if (argv[0] === 'process') {
     report(argv[1], +argv[2], +argv[3], +argv[4], argv[5], argv[6], argv.slice(7).map(Number));
     return;
