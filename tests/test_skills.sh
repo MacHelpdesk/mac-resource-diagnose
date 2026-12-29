@@ -1,5 +1,5 @@
 #!/bin/bash
-# test_skills — the eight skills exist, each states its boundaries, and a command that
+# test_skills — the nine skills exist, each states its boundaries, and a command that
 # needs the user's consent is written only in the skills that own it.
 #
 # These are checks on text. They look for the command strings and sentences that the
@@ -9,7 +9,9 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 SK=plugin/skills
-ALL="cpu-diagnose cpu-fix memory-diagnose memory-fix resource-diagnose resource-fix startup-diagnose startup-fix"
+ALL="cpu-diagnose cpu-fix memory-diagnose memory-fix resource-diagnose resource-fix startup-diagnose startup-fix suspect-diagnose"
+# The skills that compare measurements with the knowledge base: all but the last.
+KB_SKILLS="${ALL% suspect-diagnose}"
 
 pass=0; fail=0
 ok()  { pass=$((pass+1)); }
@@ -23,7 +25,7 @@ owners() { local s o=""; for s in $ALL; do grep -qF -- "$1" "$SK/$s/SKILL.md" 2>
 has()    { grep -qF -- "$2" "$SK/$1/SKILL.md" 2>/dev/null && ok || bad "$1 does not contain \"$2\""; }
 hasnt()  { grep -qF -- "$2" "$SK/$1/SKILL.md" 2>/dev/null && bad "$1 contains \"$2\"" || ok; }
 
-# spec-example: skill-boundaries / the eight skill names
+# spec-example: skill-boundaries / the nine skill names
 # the direct subdirectories, hidden ones included: ls would not show a hidden one
 eq "skill directories" "$ALL " "$(find "$SK" -mindepth 1 -maxdepth 1 -type d | sed 's|.*/||' | sort | tr '\n' ' ')"
 for s in $ALL; do
@@ -102,10 +104,8 @@ has startup-fix 'cksum'
 for s in cpu-fix memory-fix startup-fix; do has "$s" '使用者同意的是列出來的那幾個'; done
 
 # spec-example: skill-boundaries / wording for an empty match
-for s in $ALL; do
-  has "$s" '這不等於正常'
-  hasnt "$s" '正常範圍'
-done
+for s in $KB_SKILLS; do has "$s" '這不等於正常'; done
+for s in $ALL; do hasnt "$s" '正常範圍'; done
 
 # spec-example: skill-boundaries / wording for memory pressure
 for s in memory-diagnose memory-fix; do
@@ -115,13 +115,11 @@ for s in memory-diagnose memory-fix; do
 done
 
 # spec-example: skill-boundaries / wording for personal entries
-for s in $ALL; do
-  has "$s" '不照條目裡的字串執行'
-  hasnt "$s" '同意才執行'
-done
+for s in $KB_SKILLS; do has "$s" '不照條目裡的字串執行'; done
+for s in $ALL; do hasnt "$s" '同意才執行'; done
 
 # spec-example: skill-boundaries / wording for the skills that do not act
-for s in cpu-diagnose memory-diagnose startup-diagnose resource-diagnose resource-fix; do
+for s in cpu-diagnose memory-diagnose startup-diagnose suspect-diagnose resource-diagnose resource-fix; do
   has "$s" '不改任何設定'
   has "$s" '會寫的只有 `~/.config/mac-resource-diagnose/`'
 done
@@ -143,6 +141,19 @@ for s in resource-diagnose resource-fix startup-diagnose startup-fix; do
   has "$s" 'launchctl print gui/<uid>/<label>'
   has "$s" 'plutil -p <plist>'
   has "$s" '才代入指令'
+done
+
+# spectra-scenario: suspect-process-diagnosis / a program that the tool cannot judge / wording of suspect-diagnose
+for t in 'res-diag.sh find <名稱>' 'res-diag.sh process <pid>' '還在用' '重複' '沒有用了' '看不出來' \
+         '不可以自己改成「沒有用了」' '不等於同意結束' '只代表量的那一刻' '盡力而為'; do
+  has suspect-diagnose "$t"
+done
+for t in 'pkill' 'killall' 'launchctl bootout'; do hasnt suspect-diagnose "$t"; done
+grep -qE '(^|[^A-Za-z])kill([^A-Za-z]|$)' "$SK/suspect-diagnose/SKILL.md" && bad 'suspect-diagnose contains the command kill' || ok
+has resource-diagnose 'suspect-diagnose'
+# Every reason that the script can print is explained in the skill.
+for r in $(sed -nE "s/.*return \['[a-z-]+', '([a-z-]+)'\].*/\1/p" plugin/scripts/process.js | sort -u); do
+  has suspect-diagnose "\`$r\`"
 done
 
 # No skill carries a command the knowledge base lists under "never".

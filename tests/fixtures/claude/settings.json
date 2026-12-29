@@ -1,0 +1,1 @@
+{"permissions":{"allow":["Bash(example-server:*)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"/bin/bash ~/scripts/example-stop.sh"}]}]}}
