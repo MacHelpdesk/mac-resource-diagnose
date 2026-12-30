@@ -1,0 +1,32 @@
+    1     0     1     0 Ss   Fri Dec 11 12:00:00 2026 100:00.00 /sbin/launchd
+  100     1   100   501 S+   Thu Dec 17 09:00:00 2026  10:00.00 claude
+  210   100   210   501 S    Fri Dec 18 12:00:00 2026   0:05.00 /opt/example/bin/example-server
+  211   100   211   501 S    Fri Dec 18 12:00:07 2026   0:05.00 /opt/example/bin/example-server
+  220   100   220   501 Ss   Sun Dec 20 10:00:00 2026   0:00.02 /opt/example/bin/example-watch hook
+  221   100   221   501 Ss   Sun Dec 20 10:20:00 2026   0:00.02 /opt/example/bin/example-watch hook
+  225   100   225   501 Ss   Sun Dec 20 09:00:00 2026   0:00.02 /opt/example/bin/example-watch hook two
+  226   100   226   501 Ss   Sun Dec 20 09:00:02 2026   0:00.02 /opt/example/bin/example-watch hook two
+  230     1   229   501 S    Sun Dec 20 11:00:00 2026   0:00.01 sh -c run-all
+  231   230   229   501 R    Sun Dec 20 11:00:00 2026   1:00.00 /opt/example/bin/example-job compute
+  240     1   240   501 S    Sun Dec 20 10:00:00 2026   0:01.00 /opt/example/bin/example-job wait
+  250     1   250   501 S    Sun Dec 20 09:00:00 2026   0:01.00 /opt/example/bin/example-job idle
+  251     1   251   501 Ss   Sun Dec 20 09:00:00 2026   0:01.00 /opt/example/bin/example-job idle daemon
+  260     1   259   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job left
+  261     1   261   501 R    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job left busy
+  262     1   262   501 Ss   Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job daemon
+  263     1   263   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /Applications/Example Editor.app/Contents/MacOS/Example Editor
+  264     1   264   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job service
+  265     1   265   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job unknown origin
+  266     1   266   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job no file
+  267     1   267   501 S    Sun Dec 20 11:55:00 2026   0:01.00 /opt/example/bin/example-job young
+  268     1   268   502 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job other user
+  269     1   269   501 S    Sun Dec 20 07:00:00 2026   0:00.01 /bin/sh -c left-shell
+  273   269   269   501 S    Sun Dec 20 07:00:00 2026   0:00.50 /opt/example/bin/example-job below the shell
+  274     1   274   501 S    Sun Dec 20 07:00:00 2026   0:01.00 editor helper
+  270   300   270   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /opt/example/bin/example-job child of a reused pid
+  271     1   271   501 S    Sun Dec 20 07:00:00 2026   0:00.01 /bin/sh -c alone
+  272     1   272   501 S    Sun Dec 20 07:00:00 2026   0:01.00 /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python left.py
+  280   100   280   501 S    Sun Dec 20 10:00:00 2026   0:00.01 /bin/zsh -c source /home-folder/.claude/shell-snapshots/snapshot-zsh-x.sh && make
+  281   100   281   501 S    Sun Dec 20 10:00:01 2026   0:00.01 /bin/zsh -c source /home-folder/.claude/shell-snapshots/snapshot-zsh-x.sh && make
+  290     1   290   501 S    Sun Dec 20 10:00:00 2026   0:01.00 tool --password hunter2 run
+  300     1   300   501 S    Sat Dec 19 12:00:00 2026   0:01.00 /opt/example/bin/something-else

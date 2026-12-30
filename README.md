@@ -4,7 +4,7 @@ Mac 變慢、風扇一直轉、一登入就很卡時，量測 CPU 負載、記�
 
 與 [`mac-printer-setup`](https://github.com/MacHelpdesk/mac-printer-setup)、[`mac-dropbox-fix`](https://github.com/MacHelpdesk/mac-dropbox-fix)、[`mac-timemachine-fix`](https://github.com/MacHelpdesk/mac-timemachine-fix) 同一個系列：先量測，再判讀，最後才動手。
 
-> **狀態：v0.2.0。** 量測的子命令在 macOS 27.3 上實跑過。知識庫每一筆都是 `unverified`：訊號實際量到過，但沒有任何一個解法在這個工具裡執行過，也沒有量過做了之後改善多少。八個 skill 的界線只用測試檢查過文字，沒有用真的對話跑過。
+> **狀態：v0.3.0。** 量測的子命令在 macOS 27.3 上實跑過，`find` 與 `process` 在 27.4。知識庫每一筆都是 `unverified`：訊號實際量到過，但沒有任何一個解法在這個工具裡執行過，也沒有量過做了之後改善多少。九個 skill 的界線只用測試檢查過文字，沒有用真的對話跑過。
 
 ## 它分辨什麼
 
@@ -28,11 +28,11 @@ Mac 變慢、風扇一直轉、一登入就很卡時，量測 CPU 負載、記�
 
 | 部分 | 位置 | 做什麼 |
 |---|---|---|
-| skill | `plugin/skills/`，八個 | 見下一節 |
+| skill | `plugin/skills/`，九個 | 見下一節 |
 | 知識庫 | `plugin/data/problems.json` | 每筆狀況屬於哪一種資源、症狀、訊號、原因、可以做的事、驗證到哪裡，以及任何情況都不做的事 |
-| 腳本 | `plugin/scripts/res-diag.sh` | `probe`、`match`、`list`、`show`、`validate`、`top`、`groups`、`startup`、`label`、`login-items`，全部只讀 |
+| 腳本 | `plugin/scripts/res-diag.sh` | `probe`、`match`、`list`、`show`、`validate`、`top`、`groups`、`startup`、`label`、`login-items`、`find`、`process`，全部只讀 |
 
-## 八個 skill
+## 九個 skill
 
 每一種資源一對：`diagnose` 只量測與判讀，不結束程序、不停用項目、不改設定，會寫的只有 `~/.config/mac-resource-diagnose/` 裡這次的紀錄與你自己的條目（腳本執行中用的暫存檔不算，結束時就刪掉）；`fix` 自己先量一次，再逐項問要不要動手。不知道是哪一種資源時用總入口。
 
@@ -44,6 +44,23 @@ Mac 變慢、風扇一直轉、一登入就很卡時，量測 CPU 負載、記�
 | 登入時啟動的項目 | `startup-diagnose` | `startup-fix` |
 
 `resource-fix` 自己不動手，會寫的也只有同一個資料夾：它量測全部、判斷是哪一種資源，再交給那一種的 fix。知識庫的 `load-above-cpu` 原因可能跨資源，只有兩個總入口會比對它。
+
+### 查某一支可疑的程式
+
+[`mac-resource-monitor`](https://github.com/MacHelpdesk/mac-resource-monitor) 會列出「可能殘留」與「常駐程式開了不只一份」的程式。要知道它們是什麼、可不可以關，用 `suspect-diagnose`：對 Claude 說「幫我看這幾支可疑程式還有沒有用」，或直接給程序編號。
+
+它對每一支給四種判斷之一，附依據：
+
+| 判斷 | 什麼時候 |
+|---|---|
+| 還在用 | 開它的 Claude Code 工作階段還在，而且它（連同底下的程式）在用 CPU、剛開始或結束了底下的程式、開著寫的檔案 10 分鐘內有改變，或是等著被叫醒的 hook |
+| 重複 | 同一個工作階段在 60 秒內、同一個資料夾開了兩份以上相同的指令，都超過 10 分鐘，不是 hook，也不是 Bash 工具開的指令 |
+| 沒有用了 | 是你的程式、開了超過 10 分鐘，工作階段與父程序都不在；它和底下的程式都沒有用 CPU、開著寫的檔案 10 分鐘以上沒有改變、沒有開著連線或管線、沒有被暫停，也不是 app 或背景服務 |
+| 看不出來 | 其他全部。讀不到的事實一律算在這裡 |
+
+安靜地等著的程式（排隊、等檔案變動、隔很久才檢查一次）量起來和沒有用的一樣，所以「沒有用了」只表示量不到還有人要它的跡象，由你決定。
+
+它不結束任何程式。工作階段的歸屬來自 `~/.claude/sessions/` 的紀錄與程序環境裡的 `CLAUDE_CODE_SESSION_ID`、`CLAUDE_PID` 兩個值；環境的其他內容不印出，也不寫進檔案。執行中，所有程序的指令列會寫進只有你讀得到的暫存資料夾，結束時刪掉；被強制結束時會留下來。印出的指令、名稱與資料夾裡，看起來像密碼或金鑰的部分會換成 `***`，這是盡力而為，不保證沒有漏掉。
 
 從 0.1.0 升級：`resource-diagnose` 不再結束程序或停用項目，那些動作移到 `cpu-fix`、`memory-fix`、`startup-fix`。
 
@@ -74,6 +91,8 @@ bash plugin/scripts/res-diag.sh top 10 mem     # 最佔記憶體的十個程序
 bash plugin/scripts/res-diag.sh startup        # 會自己啟動的 launchd 項目
 bash plugin/scripts/res-diag.sh label com.example.sync   # 這個 label 出現在哪些 plist，含 /System/Library；結束碼 5 表示有檔案讀不了
 bash plugin/scripts/res-diag.sh show heavy-swap
+bash plugin/scripts/res-diag.sh find example-server     # 名稱或指令含有這段字的程序；沒有時結束碼 3
+bash plugin/scripts/res-diag.sh process 1234 5678       # 這幾支是什麼、誰開的、判斷與依據，約 9 秒，最多 20 支
 ```
 
 `match` 的 `--resource` 可以寫在檔案前面或後面；`--resource general` 沒有給檔案時會量全部三種資源，因為跨資源的條目可以用任何訊號。除了這些寫法，`probe` 與 `match` 不接受別的：空的資源、多出來的參數、第二個檔案、不認得的選項，結束碼都是 64，stdout 不印任何東西（原因印在 stderr）。打錯的參數不會變成「量全部」。沒有對到任何條目時 `match` 的結束碼是 3，這只表示沒有對到已知的狀況，不表示數字正常。
@@ -146,18 +165,20 @@ running_third_party_services=9
 | 動手前後認出目標用的唯讀指令：`ps -o uid=,lstart=,comm= -p`、`launchctl print`、`launchctl print-disabled` | 指令本身已實測（macOS 27.3，2026-11-22），包含 `launchctl print` 對不存在的服務回報 `Could not find service`。pid 被重複使用、同意之後檔案被換掉、沒有載入的項目只停用、停用之後的輸出，這幾種情形都沒有實際遇過 |
 | 知識庫的解法：`kill`、`launchctl bootout`／`disable` 與復原 | 未驗證。沒有在這個工具裡執行過，也沒有量過做了之後改善多少 |
 | 腳本對合成輸入的行為 | 只在測試裡驗過（`tests/test_probe.sh` 111 項、`tests/test_kb.sh` 94 項） |
-| 八個 skill 的界線 | 只檢查過文字（`tests/test_skills.sh` 245 項）。Claude 讀了之後是否照做、是否選到對的那一個 skill，沒有用真的對話跑過 |
+| `res-diag.sh find`、`process` | 已實測（macOS 27.4、Claude Code 2.1.358，2026-12-30）：約三千六百個程序的機器，查 20 支約 9 秒，其中 5 秒是兩次讀取的間隔。實際出現過「還在用」與「看不出來」；「重複」與「沒有用了」只在測試裡驗過（`tests/test_process.sh` 239 項） |
+| 九個 skill 的界線 | 只檢查過文字（`tests/test_skills.sh` 294 項）。Claude 讀了之後是否照做、是否選到對的那一個 skill，沒有用真的對話跑過 |
 | 其他 macOS 版本、Intel 的 Mac | 未驗證 |
 
 ## 需求
 
-- macOS（實測 27.3）。只用系統內建的 `/bin/bash`、`ps`、`sysctl`、`launchctl`、`plutil`、`cksum`、`osascript`，不需要安裝任何東西。
+- macOS（實測 27.3、27.4）。只用系統內建的 `/bin/bash`、`ps`、`lsof`、`sysctl`、`launchctl`、`plutil`、`cksum`、`osascript`，不需要安裝任何東西。
 
 ## 開發
 
 ```bash
 bash tests/test_probe.sh
 bash tests/test_kb.sh
+bash tests/test_process.sh
 bash tests/test_skills.sh
 bash scripts/check-privacy.sh
 ```

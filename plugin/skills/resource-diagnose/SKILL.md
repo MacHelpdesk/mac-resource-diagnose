@@ -1,6 +1,6 @@
 ---
 name: resource-diagnose
-description: Mac 變慢、很卡、游標轉圈，但還不知道原因時，量測 CPU 負載、記憶體壓力與 swap、登入時會自己啟動的項目，對照已知狀況分辨是哪一種資源的問題。只量測與判讀，不結束程序也不停用項目。使用者說「電腦好慢」「Mac 很卡」「是什麼在吃資源」時使用。已經知道是哪一種資源時用 cpu-diagnose、memory-diagnose 或 startup-diagnose；要動手處理用 resource-fix。只處理這三種資源；磁碟空間、網路、電池、溫度都不在範圍。
+description: Mac 變慢、很卡、游標轉圈，但還不知道原因時，量測 CPU 負載、記憶體壓力與 swap、登入時會自己啟動的項目，對照已知狀況分辨是哪一種資源的問題。只量測與判讀，不結束程序也不停用項目。使用者說「電腦好慢」「Mac 很卡」「是什麼在吃資源」時使用。已經知道是哪一種資源時用 cpu-diagnose、memory-diagnose 或 startup-diagnose；要動手處理用 resource-fix；想知道某一支程式是什麼、還有沒有用，用 suspect-diagnose。只處理這三種資源；磁碟空間、網路、電池、溫度都不在範圍。
 allowed-tools:
   - Read
 ---
@@ -58,6 +58,8 @@ allowed-tools:
 | 記憶體 | `memory-diagnose` | `memory-fix` |
 | 登入時啟動的項目 | `startup-diagnose` | `startup-fix` |
 | 還不確定 | （這個 skill） | `resource-fix` |
+
+使用者問的是某幾支程式是什麼、還有沒有用，不是電腦為什麼慢時，用 `suspect-diagnose`。
 
 ### 不做
 

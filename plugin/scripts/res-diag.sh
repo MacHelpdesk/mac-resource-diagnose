@@ -35,6 +35,16 @@
 #   res-diag.sh login-items           names in System Settings > Login Items > Open at
 #                                     Login. Asks System Events, so macOS may show a
 #                                     permission prompt the first time
+#   res-diag.sh find NAME             the processes whose program name or command
+#                                     contains NAME: pid, parent pid, start time, name.
+#                                     Exit 3: none
+#   res-diag.sh process PID...        what is known about up to 20 processes, one block
+#                                     of key=value lines each: what it is, which Claude
+#                                     Code session started it, what it did in the last
+#                                     5 seconds, and a verdict (in-use, duplicate,
+#                                     no-longer-used or cannot-tell) with its reason.
+#                                     find and process exit 5 when the process list
+#                                     cannot be read
 #
 # Every subcommand reads; none ends a process, unloads a service or changes a setting.
 # Those are decided in the cpu-fix, memory-fix and startup-fix skills.
@@ -54,6 +64,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 KB="${RES_DIAG_KB:-$HERE/../data/problems.json}"
 LOCAL_KB="${RES_DIAG_LOCAL_KB:-$HOME/.config/mac-resource-diagnose/problems.local.json}"
 KBJS="$HERE/kb.js"
+PROCESSJS="$HERE/process.js"
+CLAUDE_DIR="${RES_DIAG_CLAUDE_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 
 USER_AGENTS="${RES_DIAG_USER_AGENTS:-$HOME/Library/LaunchAgents}"
 SYS_AGENTS="${RES_DIAG_SYS_AGENTS:-/Library/LaunchAgents}"
@@ -302,6 +314,104 @@ login_items() {
     || { echo "could not read the login items: System Events did not answer (the permission prompt may have been declined)" >&2; return 1; }
 }
 
+# process_text OVERRIDE: every process with its start in UTC, so that it can be compared with
+# the start in a session record. The format of the date follows LC_TIME, not the system.
+process_text() {
+  if [ -n "$1" ]; then cat "$1" 2>/dev/null; return; fi
+  LC_ALL= LANG=C LC_TIME=C LC_CTYPE=en_US.UTF-8 TZ=UTC0 \
+    ps -Awwo pid=,ppid=,pgid=,uid=,stat=,lstart=,time=,args= 2>/dev/null
+}
+
+# marks PID: reads a command line, then the same line with the environment after it, and
+# prints which session it names. The environment holds credentials: only the two names below,
+# with a value made of letters, digits and hyphens, come out. "read" says that there was an
+# environment to look at. ps does not mark where one variable ends, so a name that stands
+# there twice may be part of another value: then nothing is printed, and neither when a value
+# holds something else than those characters.
+marks() {
+  LC_ALL=C awk -v pid="$1" '
+    function value(name, set,   first) {
+      if (!index(rest, " " name "=")) return ""
+      if (!match(rest, " " name "=" set "+( |$)")) { unclear = 1; return "" }
+      first = substr(rest, RSTART + 1, RLENGTH - 1); sub(/ $/, "", first)
+      if (index(substr(rest, 1, RSTART - 1) " " substr(rest, RSTART + RLENGTH - 1), " " name "=")) unclear = 1
+      return first
+    }
+    NR == 1 { args = $0; next }
+    NR == 2 && length($0) > length(args) && substr($0, 1, length(args)) == args {
+      rest = substr($0, length(args) + 1)
+      id = value("CLAUDE_CODE_SESSION_ID", "[A-Za-z0-9-]")
+      claude = value("CLAUDE_PID", "[0-9]")
+      if (unclear) exit
+      print pid "\tread"
+      if (id != "") print pid "\t" id
+      if (claude != "") print pid "\t" claude
+    }'
+}
+
+# session_mark PID: the marks of one process. macOS hides the environment of the programs
+# that come with it and prints their command alone.
+session_mark() {
+  { LC_ALL=C ps -wwo args= -p "$1" 2>/dev/null
+    LC_ALL=C ps -Ewwo args= -p "$1" 2>/dev/null
+  } | marks "$1"
+}
+
+# session_marks FIRST PID...: the marks of each process, and where its own environment is
+# hidden, those of the first process directly below it that has one to read. One ps for each
+# pid: with a list of pids ps takes seconds (measured on macOS 27.4: 10 s for 18 pids, and
+# 0.1 s one by one).
+session_marks() {
+  local first="$1" pid child marks
+  shift
+  if [ -n "${RES_DIAG_ENVIRON:-}" ]; then cat "$RES_DIAG_ENVIRON" 2>/dev/null; return 0; fi
+  for pid in "$@"; do
+    marks="$(session_mark "$pid")"
+    if [ -n "$marks" ]; then printf '%s\n' "$marks"; continue; fi
+    for child in $(awk -v p="$pid" '$2 == p { print $1 }' "$first"); do
+      marks="$(session_mark "$child")"
+      if [ -n "$marks" ]; then printf '%s\n' "$marks"; break; fi
+    done
+  done
+}
+
+# open_files PIDS: the folder, the program and the open files and sockets of each process
+open_files() {
+  if [ -n "${RES_DIAG_LSOF:-}" ]; then cat "$RES_DIAG_LSOF" 2>/dev/null; return; fi
+  LC_ALL=C lsof -w -n -P -a -p "$1" -Fafnt 2>/dev/null
+  return 0
+}
+
+no_process_list() { echo "could not read the process list" >&2; return 5; }
+
+find_processes() { # NAME
+  local self=$$
+  tmpdir
+  process_text "${RES_DIAG_PROC:-}" > "$TMPD/first"
+  [ -s "$TMPD/first" ] || { no_process_list; return 5; }
+  rows > "$TMPD/paths"
+  # A list read from a file does not contain this script.
+  [ -z "${RES_DIAG_PROC:-}" ] || self=0
+  osascript -l JavaScript "$PROCESSJS" find "$TMPD" "$1" "$self" "${RES_DIAG_HOME:-$HOME}"
+}
+
+process_report() { # PID...
+  local wait="${RES_DIAG_WAIT:-5}"
+  tmpdir
+  process_text "${RES_DIAG_PROC:-}" > "$TMPD/first"
+  [ -s "$TMPD/first" ] || { no_process_list; return 5; }
+  rows > "$TMPD/paths"
+  session_marks "$TMPD/first" "$@" > "$TMPD/environ"
+  open_files "$(osascript -l JavaScript "$PROCESSJS" related "$TMPD" "$@")" > "$TMPD/lsof"
+  launchctl_text > "$TMPD/launchctl"
+  agent_pids > "$TMPD/agents"
+  sleep "$wait"
+  process_text "${RES_DIAG_PROC2:-}" > "$TMPD/second"
+  [ -s "$TMPD/second" ] || { no_process_list; return 5; }
+  osascript -l JavaScript "$PROCESSJS" process "$TMPD" "${RES_DIAG_UID:-$(id -u)}" \
+    "${RES_DIAG_NOW:-$(date +%s)}" "${RES_DIAG_WINDOW:-0}" "${RES_DIAG_HOME:-$HOME}" "$CLAUDE_DIR" "$@"
+}
+
 kb() { osascript -l JavaScript "$KBJS" "$@"; }
 
 case "${1:-}" in
@@ -368,6 +478,23 @@ case "${1:-}" in
     label_sources "$2"
     ;;
   login-items) login_items ;;
+  find)
+    [ $# -eq 2 ] || { echo "usage: $0 find NAME" >&2; exit 64; }
+    case "$2" in
+      ''|*[[:cntrl:]]*) echo "a name must not be empty or hold a control character" >&2; exit 64 ;;
+    esac
+    find_processes "$2"
+    ;;
+  process)
+    shift
+    [ $# -ge 1 ] && [ $# -le 20 ] || { echo "usage: $0 process PID... (1 to 20)" >&2; exit 64; }
+    for pid in "$@"; do
+      case "$pid" in
+        0*|''|*[!0-9]*|????????????*) echo "a pid is a positive number" >&2; exit 64 ;;
+      esac
+    done
+    process_report "$@"
+    ;;
   # The usage text is the header comment up to its second empty comment line: the
   # summary and the list of subcommands.
   *) awk 'NR == 1 { next } /^#$/ { if (++gap == 2) exit } { sub(/^# ?/, ""); print }' "$0" >&2; exit 64 ;;
