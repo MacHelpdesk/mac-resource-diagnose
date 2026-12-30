@@ -180,6 +180,7 @@ bash tests/test_probe.sh
 bash tests/test_kb.sh
 bash tests/test_process.sh
 bash tests/test_skills.sh
+bash tests/test_privacy.sh
 bash scripts/check-privacy.sh
 ```
 
