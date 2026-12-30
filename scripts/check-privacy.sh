@@ -21,16 +21,21 @@
 # tree, or when git cannot search it, the script exits 2 instead of passing.
 #
 # The email rule and the file-name checks come from MacHelpdesk/mac-dropbox (its issues 12
-# and 15), with the same known boundaries. Not checked: binary files (-I), including text
-# files that .gitattributes marks binary; an address with a quoted local part, a non-ASCII
-# domain or a host without a dot; a file name with a line break; this script itself. Flagged
-# although harmless: an @2x image name, an SSH remote such as git@, a doubled @, an RFC 2606
-# .test or .invalid address, a file named like a@example.com.txt (the extension reads as part
-# of the domain), and a top-level folder named home/ or Users/ (other than Users/Shared/).
+# and 15). Not checked: binary files (-I), including text files that .gitattributes marks
+# binary; an address with a quoted local part, a non-ASCII domain or a host without a dot, or
+# with a hyphen and more letters or digits right after it; a file name with a line break; this
+# script itself. Flagged although harmless: an @2x image name, an SSH remote such as git@, a
+# doubled @, an RFC 2606 .test or .invalid address, a file named like a@example.com.txt (the
+# extension reads as part of the domain), and a top-level folder named home/ or Users/ (other
+# than Users/Shared/).
 #
 # Usage: scripts/check-privacy.sh        (from the repo root)
 
 set -u
+
+# Work on bytes. In a UTF-8 locale a byte that is not valid UTF-8 (a Latin-1 or Big5 file)
+# matches no pattern, and grep or sed may drop the line, so a value next to it would pass.
+export LC_ALL=C
 
 cd "$(dirname "$0")/.." || exit 2
 
@@ -38,11 +43,12 @@ PRIVATE_IP='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-
 HOME_PATH='/(Users|home)/[A-Za-z0-9._-]+/'
 UUID='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
 ZERO_UUID='00000000-0000-0000-0000-000000000000'
-# the match takes what follows the top-level label: any run of dots, then one character that
-# cannot continue a label (or the end of the line). So a label is never cut short, and a dot
-# counts as an end only when no label follows it (u@host.ab.test123 is not an address). That
-# trailing punctuation is removed before the example check.
-EMAIL="[A-Za-z0-9.!#\$%&'*+/=?^_\`{|}~-]+@([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(\\.*([^A-Za-z0-9.-]|\$))"
+# the match takes what follows the top-level label: any run of dots and hyphens, then one
+# character that cannot continue a label (or the end of the line). So a label is never cut
+# short, and a dot or a hyphen counts as an end only when no letter or digit follows it
+# (u@host.ab.test123 is not an address). That trailing punctuation is removed before the
+# example check.
+EMAIL="[A-Za-z0-9.!#\$%&'*+/=?^_\`{|}~-]+@([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}([.-]*([^A-Za-z0-9.-]|\$))"
 EXAMPLE_EMAIL='@([A-Za-z0-9-]+\.)*example\.(com|org|net)$'
 
 # Without a work tree, or when git cannot search it, every rule below would read nothing
@@ -81,8 +87,8 @@ report() { # label pattern
 report "private IPv4 address" "$PRIVATE_IP"
 
 # only /Users/Shared/ itself is taken out, not its whole line, so it cannot hide a home path
-# next to it; LC_ALL=C so that a byte that is not valid UTF-8 cannot stop sed early
-homes="$(git grep -n -I -E "$HOME_PATH" -- . ':(exclude)scripts/check-privacy.sh' 2>/dev/null | LC_ALL=C sed 's|/Users/Shared/||g' | grep -E "$HOME_PATH")"
+# next to it
+homes="$(git grep -n -I -E "$HOME_PATH" -- . ':(exclude)scripts/check-privacy.sh' 2>/dev/null | sed 's|/Users/Shared/||g' | grep -E "$HOME_PATH")"
 if [ -n "$homes" ]; then
   printf 'absolute home path:\n%s\n\n' "$homes"
   found=1
@@ -112,7 +118,7 @@ name_report() { # label hits
   fi
 }
 name_report "private IPv4 address" "$(printf '%s\n' "$names" | grep -E "$PRIVATE_IP")"
-name_report "absolute home path" "$(printf '%s\n' "$names" | sed 's|^|/|' | LC_ALL=C sed 's|/Users/Shared/||g' | grep -E "$HOME_PATH" | sed 's|^/||')"
+name_report "absolute home path" "$(printf '%s\n' "$names" | sed 's|^|/|' | sed 's|/Users/Shared/||g' | grep -E "$HOME_PATH" | sed 's|^/||')"
 name_report "UUID" "$(printf '%s\n' "$names" | sed "s/$ZERO_UUID//g" | grep -E "$UUID")"
 email_names=""
 while IFS= read -r n; do

@@ -40,6 +40,19 @@ check_color() {
   echo $?
 }
 
+# check_utf8 TEXT: like check, but the script starts in a UTF-8 locale, as in a macOS terminal
+# (C.UTF-8 or en_US.UTF-8, whichever this machine has)
+UTF8="$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -1)"
+[ -n "$UTF8" ] || echo "note: no UTF-8 locale here, so the UTF-8 locale cases run in the C locale"
+check_utf8() {
+  local r="$TMPD/u$RANDOM$RANDOM"
+  mkdir -p "$r/scripts" && cp "$SCRIPT" "$r/scripts/"
+  printf '%s\n' "$1" > "$r/file.txt"
+  (cd "$r" && git init -q && git add -A) || return 99
+  LC_ALL="${UTF8:-C}" /bin/bash "$r/scripts/check-privacy.sh" >/dev/null 2>&1
+  echo $?
+}
+
 # output TEXT: like check, but print what the script wrote (stdout and stderr) instead of its exit status
 output() {
   local r="$TMPD/o$RANDOM$RANDOM"
@@ -84,6 +97,14 @@ for text in "$U${AT}example.com.evil.tw" "$U${AT}example.community" "see u${AT}g
   [ "$(check "$text")" = 1 ] && ok || bad "not flagged: $text"
 done
 
+# a hyphen right after an address (the end of an HTML comment) does not hide it, and is not part of it
+for text in "<!--u${AT}gmail.com-->" "u${AT}gmail.com- then" "u${AT}gmail.com.-"; do
+  [ "$(check "$text")" = 1 ] && ok || bad "not flagged: $text"
+done
+for text in "<!--u${AT}example.com-->" "u${AT}example.com- then" "u${AT}host.ab-test123"; do
+  [ "$(check "$text")" = 0 ] && ok || bad "flagged an allowed value: $text"
+done
+
 # git colour configuration does not change the result
 [ "$(check_color "contact $U${AT}example.com")" = 0 ] && ok || bad "color.ui=always changed the result for an example address"
 
@@ -108,6 +129,18 @@ for text in "/Users/Shared/x and /Users/$U/Documents/x" "/Users/$U/Documents/x a
   [ "$(check "$text")" = 1 ] && ok || bad "/Users/Shared/ hid a real home path on the same line: $text"
 done
 [ "$(check_at "d/Users/Shared/f.txt" "/Users/$U/Documents/x")" = 1 ] && ok || bad "a path under Users/Shared/ hid a real home path inside the file"
+
+# in a UTF-8 locale, a byte that is not valid UTF-8 (E9 is an accented e in Latin-1) does not
+# hide a value on the same line, and full-width punctuation after an address changes nothing
+E9=$'\351'; STOP=$'\343\200\202'
+for text in "write to $U${AT}gmail.com$E9" "caf$E9 $U${AT}gmail.com" "$U${AT}gmail.com$STOP" \
+            "caf$E9 /Users/$U/x" "/Users/$U/x $E9" "caf$E9 $ID" "$ID $E9" "ip $IP$E9" "ip $E9$IP"; do
+  [ "$(check_utf8 "$text")" = 1 ] && ok || bad "not flagged in a UTF-8 locale: $text"
+done
+for text in "caf$E9 $U${AT}example.com$E9" "$U${AT}example.com$STOP" "caf$E9 /Users/Shared/x $E9" \
+            "caf$E9 00000000-0000-0000-0000-000000000000 $E9"; do
+  [ "$(check_utf8 "$text")" = 0 ] && ok || bad "flagged an allowed value in a UTF-8 locale: $text"
+done
 
 # not a git work tree
 nt="$TMPD/nt$RANDOM"; mkdir -p "$nt/scripts" && cp "$SCRIPT" "$nt/scripts/"
